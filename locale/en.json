@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "title": "Work items",
+    "description": "A workspace-bound task board where only a person can create a work item or confirm it is done; an agent can only propose one and claim completion."
+  },
+  "panel": {
+    "title": "Work items",
+    "empty": "No work items yet. Press + to add one, or let an agent propose one.",
+    "create": "New work item",
+    "untitled": "Untitled"
+  }
+}

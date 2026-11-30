@@ -1,0 +1,14 @@
+# dsh-tasks bundle patch：只插入一行 loader 条目。
+# profile 的 cordis.patch.yml 可用 `id: dsh-tasks` 覆盖 config 或 disabled。
+# 注意：覆盖 config 是整体替换，不是深合并，要保留的键必须重新写全。
+- insert:
+    - id: dsh-tasks
+      name: 'dsh-tasks'
+      config:
+        storePath: ''
+        guidance: true
+        toolGroups: 'all'
+        activityLimit: 50
+        # 系统通知（默认关）。改上面任何一个键时这一行也要一起保留，否则被丢掉 → 静默不生效。
+        # 打开它只是把能力交出去：权限请求仍在面板里由人点「开启通知」时才发生，需要在浏览器里授权。
+        notify: false

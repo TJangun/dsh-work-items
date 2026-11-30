@@ -1,0 +1,28 @@
+{
+  "name": "dsh-tasks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "工作项：绑定工作区、一键开工、创建与完成都由人拍板的 DSH 任务盘。",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "docs/DETAIL.md",
+    "icon.svg"
+  ],
+  "engines": { "node": ">=22.19.0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true }
+  }
+}

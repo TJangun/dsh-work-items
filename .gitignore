@@ -1,0 +1,14 @@
+# Local / personal data: never publish
+.backup/
+.superpowers/
+docs/superpowers/plans/
+tasks.json
+tasks.json.lock
+.env
+.env.*
+
+# Noise
+.DS_Store
+node_modules/
+*.log
+*.tmp
