@@ -138,6 +138,7 @@ Tool failures are values, never exceptions: `{ ok: false, code, message }`. Keep
 - **Timezones differ on purpose**: `lib/report.js` cuts days on **UTC** boundaries; `lib/due.js` treats a plain `YYYY-MM-DD` as the end of that day in the **local** zone. Do not "unify" them.
 - **`now` is injected**: pure functions and services take a clock; tests rely on it. Do not call `Date.now()` inside rules.
 - **Sub-item ids**: the client sends `item.id`; the model accepts them. Ticking credits `doneBy`; unticking credits the actor.
+- **Commit identity**: every commit must be authored and committed as `TJangun <91322917+TJangun@users.noreply.github.com>`. The hooks reject anything else, and CI checks every ref. Never push a branch whose history contains another identity. See `docs/COMMIT-IDENTITY.md`.
 
 ## 9. Change recipes
 
@@ -192,5 +193,6 @@ Change only `lib/due.js` or `lib/report.js`, then run their tests. Both the pane
 - The repository is MIT-licensed (`LICENSE`); keep the copyright line intact when redistributing.
 - Bump `package.json` `version` and `index.js` `VERSION` together.
 - Confirm the branch you push contains the commits you tested. Do not rely on a detached HEAD.
+- The public branch is a curated snapshot. The local full-history branch is never pushed; the pre-push hook and CI both reject it because of the old identities in it.
 - `private: true` only blocks npm publishing; it does not affect a public GitHub repository or local-directory installation.
 - `files` in `package.json` is a packaging hint; a linked local directory ignores it, so do not rely on it to hide files from a local install.

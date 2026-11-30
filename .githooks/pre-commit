@@ -1,0 +1,24 @@
+#!/bin/sh
+# Block a commit made under any identity but the allowed one.
+# Policy: docs/COMMIT-IDENTITY.md. Enable with: git config core.hooksPath .githooks
+set -eu
+
+allowed_name='TJangun'
+allowed_email='91322917+TJangun@users.noreply.github.com'
+
+check() {
+  case "$1" in
+    "$allowed_name <$allowed_email> "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+if ! check "$(git var GIT_AUTHOR_IDENT)"; then
+  echo "commit-identity: author identity is not the allowed one (docs/COMMIT-IDENTITY.md)" >&2
+  exit 1
+fi
+
+if ! check "$(git var GIT_COMMITTER_IDENT)"; then
+  echo "commit-identity: committer identity is not the allowed one (docs/COMMIT-IDENTITY.md)" >&2
+  exit 1
+fi

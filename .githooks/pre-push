@@ -1,0 +1,25 @@
+#!/bin/sh
+# Check every outgoing commit, including its message, before it becomes public.
+# Policy: docs/COMMIT-IDENTITY.md. Enable with: git config core.hooksPath .githooks
+set -eu
+
+zero=0000000000000000000000000000000000000000
+status=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  # A deleted branch has nothing to publish.
+  [ "$local_sha" = "$zero" ] && continue
+
+  if [ "$remote_sha" = "$zero" ]; then
+    range="$local_sha"
+  else
+    range="$remote_sha..$local_sha"
+  fi
+
+  if ! node scripts/check-identity.mjs --range "$range"; then
+    echo "commit-identity: refusing to push $local_ref; see docs/COMMIT-IDENTITY.md" >&2
+    status=1
+  fi
+done
+
+exit "$status"

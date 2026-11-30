@@ -116,7 +116,7 @@ node --test
 | `client.js` | 浏览器面板（单文件） |
 | `cordis.patch.yml` | bundle patch，只插一行 loader 条目 |
 
-更细的设计见 [docs/DETAIL.md](docs/DETAIL.md)、[设计 spec](docs/superpowers/specs/2026-11-26-dsh-tasks-design.md)，以及 [AGENTS.md](AGENTS.md)（给改代码的 Agent）。
+更细的设计见 [docs/DETAIL.md](docs/DETAIL.md)、[设计 spec](docs/superpowers/specs/2026-11-26-dsh-tasks-design.md)，以及 [AGENTS.md](AGENTS.md)（给改代码的 Agent）。提交者身份规范见 [docs/COMMIT-IDENTITY.md](docs/COMMIT-IDENTITY.md)；`git config core.hooksPath .githooks` 可启用随仓库提供的检查钩子。
 
 ### 已知限制
 
@@ -240,7 +240,7 @@ Zero runtime dependencies; Node ≥ 22.19 is enough.
 | `client.js` | Browser panel (single file) |
 | `cordis.patch.yml` | Bundle patch; inserts exactly one loader row |
 
-Design notes are in Chinese: [docs/DETAIL.md](docs/DETAIL.md) and the [design spec](docs/superpowers/specs/2026-11-26-dsh-tasks-design.md). [AGENTS.md](AGENTS.md) is the English guide for coding agents.
+Design notes are in Chinese: [docs/DETAIL.md](docs/DETAIL.md) and the [design spec](docs/superpowers/specs/2026-11-26-dsh-tasks-design.md). [AGENTS.md](AGENTS.md) is the English guide for coding agents. Commit identity rules live in [docs/COMMIT-IDENTITY.md](docs/COMMIT-IDENTITY.md); enable the bundled checks with `git config core.hooksPath .githooks`.
 
 ### Known limitations
 
