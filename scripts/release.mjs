@@ -113,6 +113,11 @@ console.log(`release: 在 ${branch}，相对 ${base}：本地领先 ${ahead}、�
 if (behind > 0) {
   fail(`${base} 有本地没有的提交，先 git pull --rebase，否则推送会被拒或是非快进`)
 }
+// 一次发布至少要有内容。在改动任何引用之前就判掉：`reset --soft` 之后才发现
+// 空会使仓库停在一个"已经挪了 HEAD"的中间态。
+if (ahead === 0) {
+  fail(`相对 ${base} 没有新提交，也没有可发布的改动`)
+}
 
 if (dryRun) {
   console.log('release: --dry-run，到此为止（没有改任何东西）')
