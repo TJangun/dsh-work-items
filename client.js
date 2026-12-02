@@ -72,6 +72,12 @@ window.__ModuleLoader__.load({
       // 改完工作区后那一条从当前筛选里走了：说清去了哪、在哪个筛选下看不到它。
       'workspace.movedOut': '已改到「{name}」，在「{filter}」筛选下看不到它',
       'workspace.movedOutJump': '切到「{name}」',
+      // v6 行上的多选面板：一个按钮展开成浮层，勾选即时生效、面板不关。
+      'workspace.panel': '这条工作项挂在哪些工作区',
+      'workspace.done': '完成',
+      'workspace.primary': '主',
+      'workspace.primaryTitle': '主工作区：开工用它开',
+      'workspace.more': '，另有 {n} 个',
       'proposals.accept': '接受',
       'proposals.dismiss': '驳回',
       'proposals.reason': '理由：{reason}',
@@ -237,6 +243,11 @@ window.__ModuleLoader__.load({
       'workspace.empty': 'No workspaces yet — add a project folder in the sidebar first',
       'workspace.movedOut': 'Moved to {name}; it is not visible under the {filter} filter',
       'workspace.movedOutJump': 'Show {name}',
+      'workspace.panel': 'Workspaces this item is bound to',
+      'workspace.done': 'Done',
+      'workspace.primary': 'Main',
+      'workspace.primaryTitle': 'Main workspace: starting opens a session here',
+      'workspace.more': ', {n} more',
       'proposals.accept': 'Accept',
       'proposals.dismiss': 'Dismiss',
       'proposals.reason': 'Why: {reason}',
@@ -443,6 +454,29 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 等宿主能力就绪再干活。
+     *
+     * **不要在 `apply` 里 `service(ctx, name)` 一下就当结论**：我们的客户端插件
+     * 完全可能比 `ui-sidebar-right` 先激活，那一刻 `sidebarRight` 还是 undefined，
+     * 而它随后就出现了 —— 一次性的快照会让"会话头按钮"和"右侧栏页签"永远不注册
+     * （用户实测：对话页上的按钮就是不见了）。
+     *
+     * `ctx.inject` 是响应式的：能力出现才回调；宿主/测试替身没有 `inject` 时退回
+     * 一次性判断，行为与以前一致。
+     */
+    function whenReady(ctx, names, run) {
+      try {
+        if (typeof ctx?.inject === 'function') {
+          ctx.inject(names, run)
+          return
+        }
+      } catch {
+        /* 探测失败就按"没有"处理 */
+      }
+      if (names.every((name) => service(ctx, name) !== undefined)) run(ctx)
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     const request = async (path, init) => {
@@ -466,10 +500,15 @@ window.__ModuleLoader__.load({
       list: () => request('list'),
       // 把一段对话挂到一条工作项上。actor 由 Host 固定成 human（见 routes.js）：
       // 这个写只能由**人**点出来的按钮发起，页面里没有别的入口。
-      linkSession: (id, sessionId) => request(`link-session?id=${encodeURIComponent(id)}`, {
+      linkSession: (id, sessionId, workspace = undefined) => request(`link-session?id=${encodeURIComponent(id)}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
+        // v6：带上这段对话所属的工作区，Host 会把它**并进**这条工作项的列表
+        // （已存在不重复加，也不动主工作区）。算不出工作区就不带这两个字段，
+        // 请求与以前一字不差。
+        body: JSON.stringify(workspace === null || workspace === undefined
+          ? { sessionId }
+          : { sessionId, workspaceId: workspace.id, workspacePath: workspace.path }),
       }),
       // 挂错了要能摘。同样只由人点出来的按钮发起；会话 id 走 body（与挂上对称），
       // 工作项 id 走查询串。
@@ -824,7 +863,114 @@ window.__ModuleLoader__.load({
       const value = typeof filter === 'string' ? filter : ''
       if (value === '') return list
       if (value === UNASSIGNED) return list.filter((task) => unassigned(task))
-      return list.filter((task) => task?.workspaceId === value)
+      // v6：一条工作项可以挂多个工作区，「挂载那个工作区的时候」= 它在这个列表里。
+      // 只认列表不认镜像：镜像永远是第一个，按镜像筛会把其余几个筛丢。
+      return list.filter((task) => taskWorkspaces(task).some((item) => item.id === value))
+    }
+
+    /**
+     * 一条工作项挂在哪些工作区，形状统一成 `[{ id, path }]`。
+     *
+     * 三种输入都要认，否则同一条数据会在面板的不同地方显示成不同的事：
+     *  - Host 给的 `workspaces`（v6 起每一条都带）；
+     *  - 老数据只有 `workspaceId` / `workspacePath`：当成"只挂这一个"；
+     *  - `workspaces: []` 但镜像还在（老 Host 的 `PATCH` 回包、测试替身）：仍算绑着。
+     *
+     * @param {object} task
+     * @returns {Array<{ id: string, path: string }>} 新数组；没有工作区时是 `[]`
+     */
+    function taskWorkspaces(task) {
+      const raw = Array.isArray(task?.workspaces) ? task.workspaces : []
+      const seen = new Set()
+      const out = []
+      const push = (id, path) => {
+        if (typeof id !== 'string' || id === '' || seen.has(id)) return
+        seen.add(id)
+        out.push({ id, path: typeof path === 'string' ? path : '' })
+      }
+      for (const item of raw) {
+        if (item !== null && typeof item === 'object') push(item.id, item.path)
+        // 只写 id 的简写也认：面板自己的乐观合并就是按这个形状来的。
+        else push(item, '')
+      }
+      push(task?.workspaceId, task?.workspacePath)
+      return out
+    }
+
+    /**
+     * 这条工作项显示成哪一行字：`待安排` / 一个标题 / `标题 +N`。
+     *
+     * `+N` 是**其余**的个数（挂一个时没有 `+0`），N 只数列表里真正认得出的项：
+     * 按钮上放不下的部分，悬停里看得全。
+     *
+     * @param {Array<{ id: string, path: string }>} list `taskWorkspaces` 的结果
+     * @param {Array<{ workspaceId: string, title: string, path: string }>} workspaces 注册表
+     * @returns {{ shown: string, title: string }}
+     */
+    function workspaceSummary(list, workspaces) {
+      const items = Array.isArray(list) ? list : []
+      const none = t('workspace.unassigned')
+      if (items.length === 0) return { shown: none, title: t('row.workspace', { title: none }) }
+      // 悬停用完整标题（注册表里没有这个工作区时退回 id 的前 8 位，与顶栏一个口径）。
+      const full = (item) => (isKnownWorkspace(workspaces, item.id)
+        ? workspaceLabel(workspaces, item.id)
+        : workspaceFallback(item.id))
+      const primary = full(items[0])
+      const extra = items.length - 1
+      return {
+        shown: truncate(extra > 0 ? `${primary} +${extra}` : primary, ROW_LABEL_MAX),
+        // 悬停看全：主工作区完整标题，挂多个时说明还有几个。
+        title: t('row.workspace', {
+          title: extra > 0 ? `${primary}${t('workspace.more', { n: extra })}` : primary,
+        }),
+      }
+    }
+
+    /**
+     * 一段路径（一般是一个会话的 `cwd`）落在哪个工作区里。
+     *
+     * 会话是从某个目录开的，那个目录就是"这段对话属于哪个项目"的答案。两条规则，
+     * **命中即返回**：
+     *  1. 精确相等（`path` 归一化之后）——注册表里就是它；
+     *  2. 否则取**最长**的那个前缀路径 `P`，条件是 `cwd === P || cwd.startsWith(P + '/')`。
+     *     必须落在分隔符上：`/repo/ab` 不是 `/repo/a` 的子目录。
+     *
+     * 最长而不是"列表里第一个"，因为工作区常常是嵌套的（`/repo/a` 与 `/repo/a/b`）：
+     * 从 `/repo/a/b/src` 开出来的会话属于 `/repo/a/b`。
+     *
+     * @param {Array<{ workspaceId?: string, path?: string }>} workspaces
+     * @param {string} cwd
+     * @returns {{ id: string, path: string } | null} 对不上就是 null（不是猜一个）
+     */
+    function workspaceOfCwd(workspaces, cwd) {
+      const rows = (Array.isArray(workspaces) ? workspaces : [])
+        .filter((item) => item !== null && typeof item === 'object'
+          && typeof item.workspaceId === 'string' && item.workspaceId !== ''
+          && typeof item.path === 'string')
+      const want = normalizePath(cwd)
+      if (want === '') return null
+      const answer = (row) => ({ id: row.workspaceId, path: row.path })
+      const exact = rows.find((row) => normalizePath(row.path) === want)
+      if (exact !== undefined) return answer(exact)
+      let best = null
+      let bestLength = -1
+      for (const row of rows) {
+        const base = normalizePath(row.path)
+        if (base === '' || base === '/') continue
+        if (!want.startsWith(`${base}/`)) continue
+        if (base.length > bestLength) {
+          best = row
+          bestLength = base.length
+        }
+      }
+      return best === null ? null : answer(best)
+    }
+
+    /** 路径比较前的归一化：去掉重复与结尾的斜杠。非字符串答 `''`。 */
+    function normalizePath(path) {
+      if (typeof path !== 'string') return ''
+      const text = path.trim().replace(/\/{2,}/g, '/')
+      return text.length > 1 ? text.replace(/\/+$/, '') : text
     }
 
     /** `null`, `''` and a missing field all mean the same thing on the wire. */
@@ -1559,16 +1705,28 @@ window.__ModuleLoader__.load({
     const ROW_LABEL_MAX = 24
 
     /**
-     * The workspace a task is bound to, as a plain button that swaps itself for
-     * a native `<select>`. No popup component of our own: a `<select>` already
-     * has keyboard handling, a11y semantics and the shell's popup layering, and
-     * we do not own the host DOM it would have to float above.
+     * 这条工作项挂在哪些工作区，作为一个按钮 + 浮层面板。
+     *
+     * v6 起一条工作项可以挂**多个**工作区（用户原话：「允许多选……不需要你勾选
+     * 一个之后它又自动关闭」），所以这里不再用原生 `<select>`：选中即关闭的下拉
+     * 天生做不到"勾第二、第三个"。
+     *
+     * 三条约定：
+     *  - 每勾一下**立刻**提交整份列表（`PATCH /update` 带 `workspaces`），面板不关；
+     *  - 列表顺序就是勾选顺序，**第一位是主工作区**（行尾标「主」，开工用它开）；
+     *    勾掉第一位，剩下第一个自动顺延；
+     *  - 「未安排」等于清空（`workspaces: []`）。
+     *
+     * 关闭只有三个入口：「完成」、`Escape`、点面板外部。都只改这一格的 `open`，
+     * 不发请求——勾选本身已经落库了。
      */
     function RowWorkspace({ task, workspaces, busy, onChange }) {
       const [open, setOpen] = useState(false)
-      const id = typeof task.workspaceId === 'string' ? task.workspaceId : ''
-      const title = workspaceLabel(workspaces, id)
-      const shown = title === '' ? t('workspace.unassigned') : truncate(title, ROW_LABEL_MAX)
+      const boxRef = useRef(null)
+      const list = taskWorkspaces(task)
+      const primary = list[0]?.id ?? ''
+      const summary = workspaceSummary(list, workspaces)
+      const registry = Array.isArray(workspaces) ? workspaces : []
       const buttonStyle = {
         border: 'none', background: 'transparent', cursor: busy ? 'default' : 'pointer',
         color: 'var(--dsw-alias-label-tertiary, inherit)', fontSize: 12,
@@ -1579,53 +1737,177 @@ window.__ModuleLoader__.load({
         flexShrink: 1, minWidth: 48,
       }
 
-      if (!open) {
-        return h('button', {
-          type: 'button',
-          disabled: busy,
-          // 稳定的钩子：标题、id 都可能变，测试与样式都靠它认这一格。
-          'data-workspace': id,
-          // 悬停要看**完整标题**：钮上仍可能被宽度截断，人想知道的是"这条属于哪个项目"，
-          // 不是它的 uuid。只有注册表里查不到这个工作区时才退回完整 id —— 那时标题也就
-          // 只剩前 8 位，是唯一能拿去核对/搜的线索。
-          title: t('row.workspace', {
-            title: id === ''
-              ? t('workspace.unassigned')
-              : (isKnownWorkspace(workspaces, id) ? title : id),
-          }),
-          onClick: () => setOpen(true),
-          style: buttonStyle,
-        }, shown)
+      /**
+       * 点外面就收起。监听挂在 `document` 的 `mousedown` 上（不是按钮的 `blur`：
+       * 点浮层里的复选框也会让按钮失焦，那一瞬间收起就再也勾不了第二项）。
+       * 只在面板开着时挂，卸载 / 收起时摘掉。
+       */
+      useEffect(() => {
+        if (!open) return undefined
+        const onDown = (event) => {
+          const box = boxRef.current
+          const target = event?.target
+          if (box !== null && box !== undefined && target !== null && target !== undefined
+            && typeof box.contains === 'function' && box.contains(target)) return
+          setOpen(false)
+        }
+        const doc = globalThis.document
+        if (doc === undefined || doc === null || typeof doc.addEventListener !== 'function') return undefined
+        doc.addEventListener('mousedown', onDown)
+        return () => doc.removeEventListener?.('mousedown', onDown)
+      }, [open])
+
+      const trigger = h('button', {
+        type: 'button',
+        disabled: busy,
+        // 稳定的钩子：标题、id 都可能变，测试与样式都靠它认这一格。
+        'data-workspace': primary,
+        // 悬停要看**完整标题**：钮上仍可能被宽度截断，人想知道的是"这条属于哪个项目"，
+        // 不是它的 uuid。
+        title: summary.title,
+        'aria-haspopup': 'true',
+        'aria-expanded': open,
+        onClick: () => setOpen((value) => !value),
+        style: buttonStyle,
+      }, summary.shown)
+
+      if (!open) return trigger
+
+      const idOf = (workspace) => (typeof workspace?.workspaceId === 'string' ? workspace.workspaceId : '')
+      const known = new Set(registry.map(idOf))
+      // 绑过但注册表里已经没有的工作区（被删了 / 注册表答不出来）：给它自己一行，
+      // 否则它还在列表里却无处可勾、也取消不掉。
+      const orphans = list.map((item) => item.id).filter((id) => !known.has(id))
+      const options = [
+        ...registry.map((workspace) => ({
+          id: idOf(workspace),
+          title: typeof workspace.title === 'string' && workspace.title !== ''
+            ? workspace.title
+            : workspaceFallback(idOf(workspace)),
+        })),
+        ...orphans.map((id) => ({ id, title: workspaceFallback(id) })),
+      ].filter((option) => option.id !== '')
+      // 同名的工作区肉眼分不开：标题重复时才把 id 前 8 位补进悬停。
+      const titleCounts = new Map()
+      for (const option of options) titleCounts.set(option.title, (titleCounts.get(option.title) ?? 0) + 1)
+
+      /** 这一项在注册表里的路径（查不到就沿用列表里已有的那个）。 */
+      const optionPath = (id) => {
+        const found = registry.find((workspace) => idOf(workspace) === id)
+        return typeof found?.path === 'string' ? found.path : (list.find((item) => item.id === id)?.path ?? '')
       }
 
-      return h('select', {
-        autoFocus: true,
-        'aria-label': t('workspace.label'),
-        value: id,
-        disabled: busy,
-        onChange: (event) => {
-          const next = event.target.value
-          setOpen(false)
-          if (next !== id) onChange(task, next)
+      /** 勾 / 取消：下一份列表整份交给面板（面板发 `PATCH`），面板不关。 */
+      const toggle = (id, checked) => {
+        if (busy) return
+        const next = checked
+          ? (list.some((item) => item.id === id) ? list : [...list, { id, path: optionPath(id) }])
+          : list.filter((item) => item.id !== id)
+        onChange(task, next)
+      }
+
+      const rowOf = (id, title) => {
+        const at = list.findIndex((item) => item.id === id)
+        const checked = at >= 0
+        return h('label', {
+          key: `opt:${id}`,
+          'data-workspace-row': id,
+          style: {
+            display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
+            fontSize: 12, cursor: busy ? 'default' : 'pointer', borderRadius: 6,
+            color: 'var(--dsw-alias-label-primary, inherit)',
+          },
         },
-        onBlur: () => setOpen(false),
+        h('input', {
+          type: 'checkbox',
+          'data-workspace-option': id,
+          checked,
+          disabled: busy,
+          onChange: (event) => toggle(id, event?.target?.checked === true),
+          style: { margin: 0, flexShrink: 0 },
+        }),
+        h('span', {
+          style: {
+            flex: 1, minWidth: 0, overflow: 'hidden',
+            textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          },
+          title: (titleCounts.get(title) ?? 0) > 1 ? `${title} · ${id.slice(0, 8)}` : title,
+        }, title),
+        // 第一位就是主工作区：开工（建会话）用它开，其余几个只表示"这件事也涉及"。
+        at === 0
+          ? h('span', {
+            title: t('workspace.primaryTitle'),
+            style: { flexShrink: 0, fontSize: 11, color: 'var(--dsw-alias-label-tertiary, inherit)' },
+          }, t('workspace.primary'))
+          : null)
+      }
+
+      // 未绑定就是勾着「未安排」：勾它 = 清空整张表（`workspaces: []`）。
+      const noneRow = h('label', {
+        key: 'opt:none',
+        'data-workspace-row': '',
         style: {
-          maxWidth: 280, padding: '2px 4px', fontSize: 12, borderRadius: 6,
-          border: '1px solid var(--dsw-alias-border-l2, transparent)',
-          background: 'var(--dsw-alias-bg-layer-1, transparent)',
-          color: 'inherit',
+          display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', fontSize: 12,
+          cursor: busy ? 'default' : 'pointer', borderRadius: 6,
+          color: 'var(--dsw-alias-label-tertiary, inherit)',
         },
       },
-      h('option', { value: '' }, t('workspace.unassigned')),
-      workspaces.map((workspace) => h('option', {
-        key: workspace.workspaceId,
-        value: workspace.workspaceId,
-      }, workspace.title === '' ? workspaceFallback(workspace.workspaceId) : workspace.title)),
-      // 同顶栏：绑过的那个工作区不在注册表里时，给它自己一个选项，别让下拉
-      // 显示「待安排」而这一行其实还绑着（选中值不在选项里，浏览器会显示空白）。
-      id !== '' && !isKnownWorkspace(workspaces, id)
-        ? h('option', { key: id, value: id }, workspaceFallback(id))
-        : null)
+      h('input', {
+        type: 'checkbox',
+        'data-workspace-option': '',
+        checked: list.length === 0,
+        disabled: busy,
+        onChange: (event) => {
+          if (event?.target?.checked === true && !busy) onChange(task, [])
+        },
+        style: { margin: 0, flexShrink: 0 },
+      }),
+      h('span', { style: { flex: 1, minWidth: 0 } }, t('workspace.unassigned')))
+
+      const box = h('div', {
+        ref: boxRef,
+        role: 'group',
+        'aria-label': t('workspace.panel'),
+        'aria-expanded': true,
+        style: {
+          position: 'absolute', top: '100%', right: 0, marginTop: 4,
+          // 280px 上限：行上的格子很窄，浮层还是要能读完整标题。
+          width: 'max-content', minWidth: 160, maxWidth: 280,
+          padding: 4, borderRadius: 8,
+          zIndex: 40,
+          background: 'var(--dsw-alias-bg-layer-1, transparent)',
+          border: '1px solid var(--dsw-alias-border-l2, transparent)',
+          boxShadow: '0 6px 20px var(--dsw-alias-border-l2, transparent)',
+          color: 'var(--dsw-alias-label-primary, inherit)',
+        },
+        // 行本身有 `onKeyDown`（↑/↓ 走行间、Enter 开工）：浮层里的方向键不该跳行。
+        onKeyDown: (event) => {
+          if (event?.key === 'Escape') {
+            event.stopPropagation?.()
+            setOpen(false)
+          }
+        },
+      },
+      options.map((option) => rowOf(option.id, option.title)),
+      noneRow,
+      h('div', { style: { display: 'flex', justifyContent: 'flex-end', padding: '4px 8px 2px' } },
+        h('button', {
+          type: 'button',
+          'data-workspace-done': '1',
+          onClick: () => setOpen(false),
+          style: {
+            padding: '2px 10px', fontSize: 12, borderRadius: 6, cursor: 'pointer',
+            border: '1px solid var(--dsw-alias-border-l2, transparent)',
+            background: 'var(--dsw-alias-bg-layer-2, transparent)',
+            color: 'var(--dsw-alias-label-primary, inherit)',
+          },
+        }, t('workspace.done'))))
+
+      // 浮层相对按钮定位：外层是行里的一个 inline 盒子（`position: relative`），
+      // 按钮原样留在行上，浮层挂在它下面，不参与行的排布。
+      return h('span', {
+        style: { position: 'relative', display: 'inline-flex', alignItems: 'center', minWidth: 0, maxWidth: 200 },
+      }, trigger, box)
     }
 
     /**
@@ -3176,19 +3458,28 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Bind a work item to a workspace (or unbind it with '').
+       * 把一条工作项改挂到**这几个**工作区（v6：多选；空数组 = 未安排）。
        *
-       * `workspaceId` and `workspacePath` travel together: the path is what
-       * "start this task there" needs later, and it is copied from the registry
-       * answer rather than rebuilt, so a symlinked or re-normalised workspace
-       * still resolves. '' clears both, which is what "unassigned" means.
+       * 整份列表交给 Host（`PATCH /update` 的 `workspaces` 是整表替换）：
+       * 顺序就是主工作区的顺位，客户端不排也不补。`path` 取自注册表而不是拼出来，
+       * 这样软链 / 重新归一化过的工作区仍然能用。
+       *
+       * 仍然只发这一次写：勾选面板上每勾一下就是一次完整的"现在是这些"，不是
+       * 一串增量——中途失败也不会留下一个只加不减的半份列表。
        */
-      const bindWorkspace = (task, workspaceId) => {
+      const bindWorkspace = (task, next) => {
         if (busy) return
-        const found = workspaces.find((item) => item.workspaceId === workspaceId)
-        const fields = workspaceId === '' || found === undefined
-          ? { workspaceId: null, workspacePath: '' }
-          : { workspaceId: found.workspaceId, workspacePath: found.path }
+        const byId = (id) => workspaces.find((item) => item.workspaceId === id)
+        const wanted = (Array.isArray(next) ? next : [])
+          .map((item) => {
+            const id = typeof item === 'string' ? item : item?.id
+            if (typeof id !== 'string' || id === '') return null
+            const found = byId(id)
+            return { id, path: typeof found?.path === 'string' ? found.path : (typeof item?.path === 'string' ? item.path : '') }
+          })
+          .filter((item) => item !== null)
+          .filter((item, at, all) => all.findIndex((other) => other.id === item.id) === at)
+        const fields = { workspaces: wanted }
         const before = effectiveFilter
         void run(async () => {
           // The PATCH answer is the row's new truth, so apply it **now**. Waiting
@@ -3197,11 +3488,17 @@ window.__ModuleLoader__.load({
           // the task it was opened from). The reload then reconciles.
           const updated = await api.update(task.id, fields)
           if (updated !== null && typeof updated === 'object' && typeof updated.id === 'string') {
-            setTasks((list) => list.map((item) => (item?.id === updated.id ? { ...item, ...updated } : item)))
+            // 列表与镜像以**这次写**为准：`taskWorkspaces` 会把残留的 `workspaceId`
+            // 当成"还挂着一个"，拿旧行去合并的话，刚勾掉的第一个会从后面冒回来。
+            // 其余字段仍按 Host 的回答合并（Host 的 `workspaces` 就是这一份）。
+            setTasks((list) => list.map((item) => (item?.id === updated.id
+              ? { ...item, ...updated, workspaces: wanted, workspaceId: wanted[0]?.id ?? null, workspacePath: wanted[0]?.path ?? '' }
+              : item)))
           }
           // Did that swap move the row out of what the user is looking at?
-          if (before !== '' && filterByWorkspace([{ ...task, ...fields }], before).length === 0) {
-            setMovedOut({ id: task.id, to: fields.workspaceId })
+          const after = taskWorkspaces({ ...task, workspaces: wanted })
+          if (before !== '' && filterByWorkspace([{ ...task, workspaces: wanted, workspaceId: after[0]?.id ?? null }], before).length === 0) {
+            setMovedOut({ id: task.id, to: after[0]?.id ?? null })
           }
         })
       }
@@ -4061,7 +4358,9 @@ window.__ModuleLoader__.load({
         if (sessionId === '' || linking !== '' || unlinking !== '') return
         setLinking(task.id)
         try {
-          const updated = await api.linkSession(task.id, sessionId)
+          // 用户需求：「如果挂载了对话的话，这个地方可以自动添加对话所属的工作区。」
+          // 会话从哪个目录开的，就是它所属的工作区；算不出来就照旧只带 sessionId。
+          const updated = await api.linkSession(task.id, sessionId, sessionWorkspace())
           setTasks((list) => withSession(list, task.id, sessionId))
           setError('')
           if (updated === null || typeof updated !== 'object') await reload()
@@ -4069,6 +4368,27 @@ window.__ModuleLoader__.load({
           setError(t('link.failed', { message: message(reason) }))
         } finally {
           setLinking('')
+        }
+      }
+
+      /**
+       * 当前这段对话的工作区：`sessions.list.getSnapshot().byId[id].cwd` 配上
+       * 注册表的最长前缀（`workspaceOfCwd`）。
+       *
+       * 任何一步拿不到（这个页面没有会话服务、会话不在快照里、没有 cwd、对不上
+       * 任何工作区）都答 `null`——挂会话本身仍然要做，只是不带工作区。这里**绝不抛**：
+       * 一个算不出的工作区不该让「挂到这」变成"点了没反应"。
+       *
+       * @returns {{ id: string, path: string } | null}
+       */
+      const sessionWorkspace = () => {
+        try {
+          const sessions = service(ctxRef.current, 'sessions')
+          const snapshot = sessions?.list?.getSnapshot?.()
+          const cwd = snapshot?.byId?.[sessionId]?.cwd
+          return workspaceOfCwd(workspaces, cwd)
+        } catch {
+          return null
         }
       }
 
@@ -4169,9 +4489,14 @@ window.__ModuleLoader__.load({
         'aria-label': t('header.linkTitle'),
         onClick: () => {
           try {
-            // `ctx.sidebarRight` 只在这个组合里有；`apply` 已经在没有它时就不
-            // 注册这个按钮了，这里再兜一层：宿主在会话恢复前抛不该带崩整个头。
-            service(ctxRef.current, 'sidebarRight')?.openTab?.(LINK_TAB_KIND)
+            // 现取而不是注册时快照：侧栏可能比我们晚激活。
+            const right = service(ctxRef.current, 'sidebarRight')
+            if (typeof right?.openTab === 'function') {
+              right.openTab(LINK_TAB_KIND)
+              return
+            }
+            // 没有右侧栏：打开主面板。按钮写的是"工作项"，就该到工作项去。
+            service(ctxRef.current, 'layout')?.selectPanel?.(SLOT_ID)
           } catch (reason) {
             try {
               console.warn('[dsh-tasks] openTab failed', reason)
@@ -4200,25 +4525,29 @@ window.__ModuleLoader__.load({
      * @param {object} ctx
      */
     function registerLinkTab(ctx) {
-      if (service(ctx, 'sidebarRightTabs') === undefined) return
-      ctx.effect(() => {
-        const tabs = service(ctx, 'sidebarRightTabs')
-        if (tabs === undefined || typeof tabs.register !== 'function') return () => {}
-        return tabs.register({
-          id: LINK_TAB_ID,
-          kind: LINK_TAB_KIND,
-          title: () => t('panel.title'),
-          guide: [{
-            id: 'tasks',
+      // 能力**真没有**时这一整块都不注册（注册一个打不开的类型比没有更糟）；
+      // 但"此刻还没出现"不等于没有 —— 交给 `whenReady` 等它出现。
+      whenReady(ctx, ['sidebarRightTabs'], (readyCtx) => {
+        readyCtx.effect(() => {
+          const tabs = service(readyCtx, 'sidebarRightTabs')
+          if (tabs === undefined || typeof tabs.register !== 'function') return () => {}
+          return tabs.register({
+            id: LINK_TAB_ID,
+            kind: LINK_TAB_KIND,
             title: () => t('panel.title'),
-            description: () => t('guide.description'),
-          }],
-        })
-      }, 'dsh-tasks: sidebar tab definition')
-      ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register(
-        { name: 'sidebar.right.pane.tab', key: LINK_TAB_ID, locale: LOCALE_NS },
-        LinkPanel,
-      ))
+            guide: [{
+              id: 'tasks',
+              title: () => t('panel.title'),
+              description: () => t('guide.description'),
+            }],
+          })
+        }, 'dsh-tasks: sidebar tab definition')
+        // body 与类型同生共死：类型不在时 `openTab` 会抛，body 也就没有意义。
+        readyCtx.slots.inject('sidebar.right.pane.tab', () => readyCtx.slots.register(
+          { name: 'sidebar.right.pane.tab', key: LINK_TAB_ID, locale: LOCALE_NS },
+          LinkPanel,
+        ))
+      })
     }
 
     /**
@@ -4231,7 +4560,9 @@ window.__ModuleLoader__.load({
      * @param {object} ctx
      */
     function registerLinkHeader(ctx) {
-      if (service(ctx, 'sidebarRight') === undefined) return
+      // **无条件注册**：能不能干活取决于点击那一刻宿主有没有 `sidebarRight`，
+      // 而 `apply` 那一刻的答案可能只是"还没激活"。没有右侧栏时点它打开主面板——
+      // 按钮始终指向"工作项"，不做死键。
       ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
         { name: 'conversation.session.header.actions', id: 'dsh-tasks/link', locale: LOCALE_NS },
         LinkHeaderAction,
@@ -4244,6 +4575,9 @@ window.__ModuleLoader__.load({
       // Pure helpers, reachable from `node --test` without a browser.
       __test: {
         workspaceLabel, truncate, launchTask, draftFor, filterByWorkspace, filterLabel,
+        // v6：一条工作项可以挂多个工作区。列表归一化 / 那一行字 / cwd → 工作区
+        // 都是纯函数，挂在 `__test` 上就能不碰浏览器验。
+        taskWorkspaces, workspaceSummary, workspaceOfCwd,
         UNASSIGNED, resolveFilter, unassigned,
         readStoredWorkspace, writeStoredWorkspace,
         readStoredView, writeStoredView, VIEW_KEYS, reviewPending, getQueueView, splitsActive,

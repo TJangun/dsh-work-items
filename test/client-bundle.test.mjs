@@ -175,8 +175,8 @@ test('apply registers through ctx.slots.inject and every effect hands back a dis
   const { plugin } = makePlugin(spec)
   plugin.apply(ctx)
 
-  assert.deepEqual(injected, ['sidebar.panellist', 'main'])
-  assert.equal(registrations.length, 2)
+  assert.deepEqual(injected, ['sidebar.panellist', 'main', 'conversation.session.header.actions'])
+  assert.equal(registrations.length, 3)
   // The dictionary registration is effect-owned too, so it is releasable.
   assert.equal(registeredDicts.length, 1)
   assert.equal(disposers.length >= 1, true)
@@ -203,7 +203,7 @@ test('every colour is a theme token, and only alias tokens are used', async () =
   // Tokens this client relies on, kept explicit so a rename in the theme shows up
   // here rather than as an invisible fallback at runtime.
   const known = new Set([
-    '--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-border-l1',
+    '--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2', '--dsw-alias-border-l1',
     '--dsw-alias-border-l2', '--dsw-alias-brand-primary', '--dsw-alias-label-on-color',
     '--dsw-alias-label-primary', '--dsw-alias-label-tertiary',
     '--dsw-alias-state-error-primary', '--dsw-alias-state-warn-primary',
@@ -885,7 +885,7 @@ test('a localStorage that throws never breaks the panel', async () => {
   }
 })
 
-test('binding a row to a workspace PATCHes the id AND the registry path', async () => {
+test('binding a row to a workspace PATCHes the whole workspaces list with the registry path', async () => {
   const panel = await mountPanel()
   const realFetch = globalThis.fetch
   const writes = []
@@ -921,30 +921,23 @@ test('binding a row to a workspace PATCHes the id AND the registry path', async 
     const bind = view.hosts.find((n) => n.type === 'button' && /待安排/.test(flattenText(n)))
     assert.ok(bind, '未绑定工作区的行应当显示「待安排」按钮')
 
-    // The picker is a native <select>; open it and take the workspace option out.
-    const selectNode = () => {
-      const trigger = panel.draw().hosts.find(
-        (n) => n.type === 'button' && /待安排/.test(flattenText(n)),
-      )
-      assert.ok(trigger, '触发按钮不见了')
-      // Two selects exist (the top bar also lists workspaces), so look inside
-      // the list item rather than anywhere in the tree.
-      const after = panel.draw()
-      const item = findFirst(after.hosts, (n) => n.type === 'div' && n.props?.role === 'listitem')
-      const sel = findFirst([item], (n) => n.type === 'select', true)
-      return sel
-    }
-    const select = selectNode()
-    assert.ok(select, '点开按钮后必须出现原生 <select>')
-    const options = select.children.flat().filter((c) => c?.type === 'option')
-    assert.deepEqual(options.map((o) => o.props.value), ['', 'w_1', 'w_2'])
-    // Long titles are cut with the title attribute kept for the full text.
-    const longOption = options.find((o) => o.props.value === 'w_2')
-    assert.equal(flattenText(longOption), '一个非常非常非常长的工作区标题')
+    // v6：点开的是一个**我们自己画的浮层**（原生 `<select>` 选中即关闭，做不到多选）。
+    const cell = workspacePickerElement(panel, '一件事')
+    const closed = renderPicker(panel, '一件事', undefined, cell)
+    assert.equal(checkboxes(closed.tree).length, 0, '收起态没有复选框')
+    findFirst([closed.tree], (n) => n.type === 'button' && /待安排/.test(flattenText(n))).props.onClick()
+    const opened = renderPicker(panel, '一件事', closed.table, cell)
+    const boxes = checkboxes(opened.tree)
+    assert.deepEqual(boxes.map((b) => b.props['data-workspace-option']), ['w_1', 'w_2', ''],
+      '每个工作区一项，最后是「未安排」')
+    // 长标题不截断：浮层最宽 280px 上限，超了用省略号（`text-overflow`），
+    // 完整标题留在那一行的 `title` 上。
+    const longRow = findFirst([opened.tree], (n) => n.type === 'label' && n.props?.['data-workspace-row'] === 'w_2')
+    assert.equal(flattenText(longRow).startsWith('一个非常非常非常长的工作区标题'), true)
 
     let thrown = null
     try {
-      select.props.onChange({ target: { value: 'w_1' } })
+      await optionBox(opened.tree, 'w_1').props.onChange({ target: { checked: true } })
     } catch (reason) { thrown = reason }
     if (thrown) throw thrown
     await panel.tick()
@@ -952,7 +945,8 @@ test('binding a row to a workspace PATCHes the id AND the registry path', async 
     await panel.tick()
     assert.equal(writes.length, 1, `应当只有一次写：${JSON.stringify(writes)}`)
     assert.match(writes[0].target, /\/update\?id=t_1$/)
-    assert.deepEqual(writes[0].body, { workspaceId: 'w_1', workspacePath: '/work/a' })
+    // v6：整表替换。`path` 仍取自注册表而不是拼出来的。
+    assert.deepEqual(writes[0].body, { workspaces: [{ id: 'w_1', path: '/work/a' }] })
   } finally {
     globalThis.fetch = realFetch
   }
@@ -1580,6 +1574,7 @@ test('switching the top-bar filter changes which rows the list renders', async (
  * PATCH 的返回值——这正是要锁的那条路。
  */
 function serveStaleBoard(task, registry) {
+  // "读一直停在旧版"是这个替身的设定（要证明的是 PATCH 的返回被立刻合并）。
   const state = { task: { ...task }, listCalls: 0, writes: [] }
   const stub = async (url, init) => {
     const method = init?.method ?? 'GET'
@@ -1592,13 +1587,51 @@ function serveStaleBoard(task, registry) {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ ok: true, data: target.endsWith('/list') ? [state.task] : [] }),
+        json: async () => ({ ok: true, data: target.endsWith('/list') ? [{ ...state.task }] : [] }),
       }
     }
     const body = init?.body === undefined ? undefined : JSON.parse(init.body)
     state.writes.push({ method, target, body })
+
     state.task = { ...state.task, ...body }
     return { ok: true, status: 200, json: async () => ({ ok: true, data: state.task }) }
+  }
+  return { stub, state }
+}
+
+/**
+ * 多选面板的替身：**真 Host 的口径**——`PATCH /update` 的 body 落进"库"里，
+ * 下一次 `GET /list` 读到的就是它（`workspaceId` / `workspacePath` 按第一个重算，
+ * 与 Host 的镜像规则一致）。
+ *
+ * 不用 `serveStaleBoard`：那个替身的设定是"读一直停在旧版"，用来证明"PATCH 的
+ * 返回被立刻合并"；多选面板连着点三次，要验的是每一步都落到正确的那一份列表，
+ * 而真 Host 写到哪读到哪。
+ */
+function serveMultiBoard(task, registry = MULTI_REGISTRY) {
+  const state = { task: { ...task }, calls: [], writes: [] }
+  const stub = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    const target = String(url)
+    state.calls.push(target)
+    if (method === 'GET' && target.endsWith('/workspaces')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: registry }) }
+    }
+    if (method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: target.endsWith('/list') ? [{ ...state.task }] : [] }) }
+    }
+    const body = init?.body === undefined ? undefined : JSON.parse(init.body)
+    state.writes.push({ method, target, body })
+    const listed = Array.isArray(body?.workspaces) ? body.workspaces : []
+    state.task = {
+      ...state.task,
+      ...body,
+      workspaces: listed,
+      // 镜像：第一个是主工作区；清空时两个都回到"没有"。
+      workspaceId: listed[0]?.id ?? null,
+      workspacePath: listed[0]?.path ?? '',
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, data: { ...state.task } }) }
   }
   return { stub, state }
 }
@@ -1643,12 +1676,14 @@ function workspaceButton(panel, title) {
 /**
  * 把某一行改绑到 `workspaceId`：走**行上传给 `RowWorkspace` 的那个回调**。
  *
- * 不点开下拉再 `onChange`：点开会单独重渲染这一行（假 loader 唯一能让"展开"
- * 状态出现的方式），而那次重渲染会把面板自己的 hook 表搅乱，之后的 `setTasks`
- * 就落不进 `tasks` 里——那是脚手架的局限，不是产品行为。行上的按钮长什么样
- * 由 v0 那条「binding a row …」用例把关，这里要验证的是**改完之后的数据**。
+ * 不点开浮层再勾：点开会单独重渲染这一行（假 loader 唯一能让"展开"状态出现的
+ * 方式），而那次重渲染会把面板自己的 hook 表搅乱，之后的 `setTasks` 就落不进
+ * `tasks` 里——那是脚手架的局限，不是产品行为。行上的格子长什么样由 v0 那条
+ * 「binding a row …」与 v6 那几条多选用例把关，这里要验证的是**改完之后的数据**。
  *
- * @returns {Promise<void>} 等 PATCH 真的发出去
+ * v6 起回调收的是**整份列表**（`[{ id, path }]`），不再是一个 id。
+ *
+ * @returns {Promise<object>} 发出去的那一笔 PATCH
  */
 async function rebindRow(panel, server, title, workspaceId) {
   const hosts = panel.draw().hosts
@@ -1659,7 +1694,7 @@ async function rebindRow(panel, server, title, workspaceId) {
   const element = (hosts[at].children ?? []).flat().find((c) => c?.type?.name === 'RowWorkspace')
   assert.ok(element, `「${title}」这一行里没有 RowWorkspace`)
   const before = server.writes.length
-  element.props.onChange(element.props.task, workspaceId)
+  element.props.onChange(element.props.task, workspaceId === '' ? [] : [{ id: workspaceId }])
   await until(() => server.writes.length > before, 'PATCH 没有发出去')
   return server.writes.at(-1)
 }
@@ -1906,7 +1941,8 @@ test('rebinding a row merges the PATCH answer in before the reload returns', asy
     const listCallsBefore = state.listCalls
     const write = await rebindRow(panel, state, '修登录', 'w_2')
     assert.equal(write.method, 'PATCH')
-    assert.deepEqual(write.body, { workspaceId: 'w_2', workspacePath: '/work/b' })
+    // v6：整表替换（`workspaceId` / `workspacePath` 只剩老客户端的兼容写法）。
+    assert.deepEqual(write.body, { workspaces: [{ id: 'w_2', path: '/work/b' }] })
 
     // ★ 核心断言：**在第二次读发生之前**，`tasks` 里已经是新工作区。
     // `until` 会等一个宏任务，那样 reload 早就跑了；这里只放行微任务，让 PATCH 的
@@ -2105,7 +2141,10 @@ test('with no workspaces the panel says where to add one, and a stale binding sh
     }
     assert.equal(button.type, 'button', '未点开时是按钮而不是下拉')
     assert.equal(flattenText(button), 'w_abcdef', '行上显示 workspaceId 前 8 位')
-    assert.equal(button.props.title, '工作区：w_abcdef1234567890', '完整 id 留在 title 里')
+    // v6：钮上的悬停与顶栏下拉同一个口径（前 8 位）。查不到标题时，
+    // 能拿去核对/搜的就是 id 的前 8 位——完整 uuid 对读的人没有用，
+    // 而且钮上那一个字已经完全等于它，再写一遍只会更长。
+    assert.equal(button.props.title, '工作区：w_abcdef', '悬停与钮上同一个回退写法')
     assert.doesNotMatch(view.text.join('|'), /未知工作区/, '不许再显示「（未知工作区）」')
   } finally {
     restore()
@@ -4416,9 +4455,31 @@ async function applyPlugin({ services = undefined, locale = 'zh', react = undefi
       register: (definition) => { definitions.push(definition); return () => {} },
     }
   }
+  // 其余浏览器服务（`sessions`：挂会话时靠它读这份对话的 cwd）原样挂上，
+  // `service(ctx, name)` 就能在点击那一刻读到它。
+  for (const [name, value] of Object.entries(services ?? {})) {
+    if (name === 'sidebarRight' || name === 'sidebarRightTabs') continue
+    ctx[name] = value
+  }
+  // 宿主能力可能**晚于**本插件出现：`ctx.inject` 就是等它的机制。这里的替身
+  // 当场能就绪就当场跑，否则挂起，由用例在"能力出现后"调 `flush()`。
+  const waiting = []
+  ctx.inject = (deps, run) => {
+    const ready = () => deps.every((name) => ctx[name] !== undefined)
+    if (ready()) run(ctx)
+    else waiting.push({ deps, run })
+  }
+  const flush = () => {
+    for (let index = waiting.length - 1; index >= 0; index -= 1) {
+      const entry = waiting[index]
+      if (!entry.deps.every((name) => ctx[name] !== undefined)) continue
+      waiting.splice(index, 1)
+      entry.run(ctx)
+    }
+  }
   ctx.get = (name) => ctx[name]
   plugin.apply(ctx)
-  return { slots, opened, definitions }
+  return { slots, opened, definitions, ctx, flush }
 }
 
 /** 宿主给页签的 `useTabInfo()` 的形状（只抄这一块读的字段）。 */
@@ -4489,8 +4550,11 @@ const LINK_BOARD = [
 ]
 
 /** 页签 body 的那一棵树（宿主用 `useTabInfo` 调用）。 */
-async function mountTabBody({ tab = undefined, fetchStub = undefined } = {}) {
-  const { slots, panel } = await applyWithPanelReact({ services: { sidebarRightTabs: {}, sidebarRight: { openTab: () => {} } } })
+async function mountTabBody({ tab = undefined, fetchStub = undefined, services = undefined } = {}) {
+  const { slots, panel } = await applyWithPanelReact({
+    // `services` 额外挂上浏览器服务（`sessions`：挂会话时要靠它算这份对话的工作区）。
+    services: { sidebarRightTabs: {}, sidebarRight: { openTab: () => {} }, ...(services ?? {}) },
+  })
   const registration = slots.find((r) => r.name === TAB_SLOT)
   assert.ok(registration, '右侧栏页签没注册 body')
   // 宿主把它当作组件渲染（`<LinkPanel useTabInfo/>` 那一层），所以这里也包一层
@@ -4565,12 +4629,34 @@ test('with both host services, one header button and one tab are registered', as
   assert.equal(typeof bodies[0].component, 'function')
 })
 
-test('without sidebarRight the header button is not registered, and nothing throws', async () => {
-  const { slots, definitions } = await applyPlugin({ services: { sidebarRightTabs: {} } })
-  assert.equal(slots.filter((r) => r.name === HEADER_SLOT).length, 0, '没有 sidebarRight 就不该注册会话头按钮')
+test('without sidebarRight the header button still registers and falls back to the board', async () => {
+  // 回归：按钮曾经因为"注册那一刻 sidebarRight 还不在"而**永久消失**。
+  // 现在无条件注册；没有右侧栏就打开主面板——按钮写"工作项"，就该到工作项去。
+  const selected = []
+  const { slots, definitions, ctx } = await applyPlugin({ services: { sidebarRightTabs: {} } })
+  ctx.layout = { selectPanel: (id) => { selected.push(id) } }
+  const header = slots.find((r) => r.name === HEADER_SLOT)
+  assert.ok(header, '没有 sidebarRight 也必须注册会话头按钮')
+  header.component({ sessionId: LINK_SESSION_ID }).props.onClick()
+  assert.deepEqual(selected, ['dsh-tasks/tasks'], '没有右侧栏时点它就打开主面板')
   // 页签是另一项能力：它还在。
   assert.equal(definitions.length, 1, '少了 sidebarRight 不该连页签一起丢')
   assert.equal(slots.filter((r) => r.name === TAB_SLOT).length, 1)
+})
+
+test('a sidebar service that arrives after apply still registers the tab', async () => {
+  // 用户实际遇到的场景：本插件比 ui-sidebar-right 先激活，那一刻能力是 undefined。
+  // 一次性的快照会让页签永远不出现；`ctx.inject` 等它出现。
+  const { slots, definitions, ctx, flush } = await applyPlugin({ services: {} })
+  assert.equal(definitions.length, 0, '能力不在时先不注册')
+  ctx.sidebarRightTabs = { register: (definition) => { definitions.push(definition); return () => {} } }
+  ctx.slots = {
+    inject: (_name, fn) => { fn(); return () => {} },
+    register: (slotSpec) => { slots.push({ name: slotSpec?.name, spec: slotSpec }); return () => {} },
+  }
+  flush()
+  assert.equal(definitions.length, 1, '能力晚到也要把页签类型注册上')
+  assert.equal(slots.filter((r) => r.name === TAB_SLOT).length, 1, 'body 与类型同生共死')
 })
 
 test('without sidebarRightTabs the tab is not registered, and nothing throws', async () => {
@@ -4581,14 +4667,16 @@ test('without sidebarRightTabs the tab is not registered, and nothing throws', a
   assert.equal(slots.filter((r) => r.name === HEADER_SLOT).length, 1, '少了 sidebarRightTabs 不该连按钮一起丢')
 })
 
-test('with neither host service nothing is registered and the rest of the plugin still applies', async () => {
+test('with neither host service the tab stays out but the header button and board still apply', async () => {
   const spec = await loadBundle()
   const plugin = spec.factory(() => makeReact())
   const ctx = makeCtx()
   assert.doesNotThrow(() => plugin.apply(ctx), '精简组合里不许抛')
-  assert.equal(ctx.registrations.filter((r) => r.spec.name === HEADER_SLOT || r.spec.name === TAB_SLOT).length, 0)
-  assert.ok(ctx.registrations.find((r) => r.spec.name === 'main'), '主面板照常注册')
-  assert.ok(ctx.registrations.find((r) => r.spec.name === 'sidebar.panellist'), '侧栏入口照常注册')
+  const names = ctx.registrations.map((r) => r.spec.name)
+  assert.equal(names.includes(TAB_SLOT), false, '没有页签能力就不注册 body')
+  assert.ok(names.includes(HEADER_SLOT), '会话头按钮无条件注册（点它退到主面板）')
+  assert.ok(names.includes('main'), '主面板照常注册')
+  assert.ok(names.includes('sidebar.panellist'), '侧栏入口照常注册')
 })
 
 test('the header button opens the dsh-tasks tab', async () => {
@@ -6736,3 +6824,448 @@ function writeAction(panel) {
   return panel.draw().hosts
     .find((n) => n.type === 'button' && n.props?.['data-week-action'] === 'write')
 }
+
+// =========================================== v6: 一条工作项可以挂多个工作区
+//
+// 两条用户需求（原话）：
+//   「工作项在挂载那个工作区的时候，允许多选。并且这个多选是我可以一次勾选多个，
+//     不需要你勾选一个之后它又自动关闭。」
+//   「如果挂载了对话的话，这个地方可以自动添加对话所属的工作区。」
+//
+// Host 侧已经改完：task 上有 `workspaces: [{ id, path }]`（有序、去重），
+// `workspaceId` / `workspacePath` 仍是**第一个**的镜像；`PATCH /update` 收
+// `{ workspaces }`；`POST /link-session` 收 `{ sessionId, workspaceId?, workspacePath? }`
+// 并且是"并进列表"（不动主工作区）。下面钉的是浏览器那一半。
+
+/** 注册表：三条，前缀故意叠在一起，用来验最长前缀匹配。 */
+const MULTI_REGISTRY = [
+  { workspaceId: 'w_1', title: 'popup_rec', path: '/repo/popup_rec' },
+  { workspaceId: 'w_2', title: '项目乙', path: '/repo/a' },
+  { workspaceId: 'w_3', title: '项目丙', path: '/repo/a/b' },
+]
+
+/**
+ * 一条带 `workspaces` 的工作项。`workspaceId` / `workspacePath` 照 Host 的口径写成
+ * 第一个的镜像：老客户端只读这两个字段时看到的仍是主工作区。
+ */
+function multiTask({ id = 't_multi', title = '多绑定的一条', ids = [], registry = MULTI_REGISTRY, ...rest } = {}) {
+  const listed = ids.map((value) => {
+    const found = registry.find((item) => item.workspaceId === value)
+    return { id: value, path: found?.path ?? '' }
+  })
+  return {
+    ...detailTask({ id, title, ...rest }),
+    workspaces: listed,
+    workspaceId: listed[0]?.id ?? null,
+    workspacePath: listed[0]?.path ?? '',
+  }
+}
+
+// ------------------------------------------------------ v6: 纯函数
+
+test('workspaceOfCwd matches exactly, then by the LONGEST prefix, and says null otherwise', async () => {
+  const { workspaceOfCwd } = await helpers()
+  assert.equal(typeof workspaceOfCwd, 'function', 'bundle 必须导出 workspaceOfCwd')
+  // 精确命中优先。
+  assert.deepEqual(workspaceOfCwd(MULTI_REGISTRY, '/repo/a'), { id: 'w_2', path: '/repo/a' })
+  assert.deepEqual(workspaceOfCwd(MULTI_REGISTRY, '/repo/popup_rec'), { id: 'w_1', path: '/repo/popup_rec' })
+  // ★ 最长前缀：`/repo/a/b` 命中 `/repo/a/b`（精确），`/repo/a/b/src` 命中 `/repo/a/b`
+  // 而不是 `/repo/a`——两个前缀都成立时，取更长的那个。
+  assert.deepEqual(workspaceOfCwd(MULTI_REGISTRY, '/repo/a/b/src/deep'), { id: 'w_3', path: '/repo/a/b' })
+  assert.deepEqual(workspaceOfCwd(MULTI_REGISTRY, '/repo/a/b'), { id: 'w_3', path: '/repo/a/b' })
+  // 前缀必须落在路径分隔符上：`/repo/ab` 不是 `/repo/a` 的子目录。
+  assert.equal(workspaceOfCwd(MULTI_REGISTRY, '/repo/ab'), null)
+  // 都没有 → null；cwd 空着 / 不是字符串 → null。
+  assert.equal(workspaceOfCwd(MULTI_REGISTRY, '/elsewhere/x'), null)
+  assert.equal(workspaceOfCwd(MULTI_REGISTRY, ''), null)
+  assert.equal(workspaceOfCwd(MULTI_REGISTRY, undefined), null)
+  assert.equal(workspaceOfCwd(MULTI_REGISTRY, null), null)
+  // 坏输入不抛。
+  assert.equal(workspaceOfCwd(undefined, '/repo/a'), null)
+  assert.equal(workspaceOfCwd([null, 42, { workspaceId: 'w_x', path: '' }], '/repo/a'), null)
+})
+
+test('filterByWorkspace shows a task under EVERY workspace it is bound to', async () => {
+  const { filterByWorkspace, UNASSIGNED } = await helpers()
+  const both = { id: 't_both', workspaceId: 'w_1', workspacePath: '/work/a', workspaces: [
+    { id: 'w_1', path: '/work/a' }, { id: 'w_2', path: '/work/b' },
+  ] }
+  // 需求原文：「挂载那个工作区的时候，允许多选」——筛任何一个都得看得见它。
+  assert.deepEqual(filterByWorkspace([both], 'w_1').map((t) => t.id), ['t_both'], '筛 w_1 要看得见')
+  assert.deepEqual(filterByWorkspace([both], 'w_2').map((t) => t.id), ['t_both'], '筛 w_2 要看得见')
+  assert.deepEqual(filterByWorkspace([both], 'w_3').map((t) => t.id), [], '没挂的工作区不该看见')
+  assert.deepEqual(filterByWorkspace([both], UNASSIGNED).map((t) => t.id), [], '挂了工作区就不是「未安排」')
+  // 老数据（没有 `workspaces` 字段）：照旧按 `workspaceId` 认。
+  const legacy = { id: 't_old', workspaceId: 'w_2', workspacePath: '/work/b' }
+  assert.deepEqual(filterByWorkspace([legacy], 'w_2').map((t) => t.id), ['t_old'])
+  // `workspaces: []` 但 `workspaceId` 还留着（老 Host / 老数据）时，仍按镜像算已绑定。
+  const emptyList = { id: 't_e', workspaceId: 'w_1', workspaces: [] }
+  assert.deepEqual(filterByWorkspace([emptyList], 'w_1').map((t) => t.id), ['t_e'])
+  assert.deepEqual(filterByWorkspace([emptyList], UNASSIGNED).map((t) => t.id), [])
+})
+
+// ------------------------------------------------------ v6: 行上的多选面板
+
+/**
+ * 行上那个 `RowWorkspace` **元素**（从这一次 render 的结果里取，不另外多渲染一次：
+ * 面板那一版 `tasks` 与这次 render 是同一份，多渲染一次只会多一张 hook 表）。
+ */
+function workspacePickerElement(panel, title) {
+  const hosts = panel.draw().hosts
+  const at = hosts.findIndex((n) => n.props?.role === 'listitem'
+    && findFirst([n], (c) => c.type === 'span' && c.children?.join?.('') === title) !== undefined)
+  assert.ok(at >= 0, `找不到标题为「${title}」的行`)
+  // 点开之后行里那一格是一个 `position: relative` 的盒子，里面装着按钮与浮层。
+  const cell = (hosts[at].children ?? []).flat().find((c) => typeof c?.type === 'function'
+    && c.type.name === 'RowWorkspace')
+  assert.ok(cell, `「${title}」这一行里没有 RowWorkspace`)
+  return cell
+}
+
+/**
+ * 在**自己的一张 hook 表**里渲染一次 `RowWorkspace`，返回它的整棵元素树。
+ *
+ * 面板那张表不能借用：`Row` 自己也用 `useState`，两边串槽会让「面板开着」读成
+ * 面板的某个无关状态。
+ */
+function renderElement(element, panel, state = undefined) {
+  const outer = {
+    slots: panel.hooks.slots, cursor: panel.hooks.cursor,
+    scope: panel.hooks.scope, rendering: panel.hooks.rendering,
+  }
+  const table = state ?? []
+  panel.hooks.slots = table
+  panel.hooks.cursor = 0
+  panel.hooks.rendering = true
+  try {
+    const tree = element.type(element.props)
+    // 一个元素（不是数组）：下面的 `findFirst` 收的是节点列表。收起态是按钮，
+    // 展开态是外面那个 `position: relative` 的盒子，两者都在这一棵里。
+    const node = Array.isArray(tree) ? { type: 'span', props: {}, children: tree } : tree
+    return { tree: node, table }
+  } finally {
+    Object.assign(panel.hooks, outer)
+  }
+}
+
+/**
+ * 取一次元素 + 渲染一次：`state` 给上一次的表，就相当于"同一格再渲染一遍"。
+ *
+ * `element` 也要能传进来：面板重画时会**按同一份 `tasks`** 再渲染一遍开着的
+ * 那一格（`open` 在它自己的表里，于是浮层出现），那一次渲染会把下一次读到的
+ * 树换成另一张表——所以点开之后一律复用点开前取到的那一个元素。
+ */
+function renderPicker(panel, title, state = undefined, element = undefined) {
+  return renderElement(element ?? workspacePickerElement(panel, title), panel, state)
+}
+
+/**
+ * 等面板把手头这一笔写**整条**做完（写 + 随后的对账读）。
+ *
+ * 只等"列表变成 N 个"不够：合并是写完之后立刻做的，Host 随后答的还是旧列表，
+ * 那一次对账会把合并盖掉。真 React 里用户看到的是**最后**那一版，所以要等到
+ * 没有新请求为止。
+ */
+async function settle(queries = async () => 0) {
+  // "没有新请求"要连着几次都是同一份：一笔写之后紧跟的那次对账读通常就在同一次
+  // 宏任务里。`queries` 可以返回 Promise（比如 fetch 还没回来时还记不上账）。
+  let last = -1
+  let stable = 0
+  for (let at = 0; at < 200 && stable < 5; at += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const now = Number(await queries()) || 0
+    if (now === last) stable += 1
+    else { stable = 0; last = now }
+  }
+}
+
+/**
+ * 面板那一版 `tasks` 里这一条（`workspaceId` 读的是**面板的**状态，不是渲染快照）。
+ *
+ * 真 React 在 `setTasks` 之后会把行重绘一次，`RowWorkspace` 收到的是新的 `task`；
+ * 替身 `mountPanel` 只在用例主动重画时才重绘。所以重画一次、取这一刻的元素、再把
+ * `task` 换成面板里那一条——这就是"写完之后 React 会给它什么"。
+ */
+function freshPicker(panel, title) {
+  const element = workspacePickerElement(panel, title)
+  const live = panelTasks(panel).find((item) => item?.id === element.props?.task?.id)
+  return live === undefined ? element : { ...element, props: { ...element.props, task: live } }
+}
+
+/** 渲染出来的浮层里所有 `<input type="checkbox">`（每个旁边一个 `<label>`）。 */
+function checkboxes(tree) {
+  const found = []
+  const walk = (value) => {
+    // `h(type, props, [a, b])` 的孩子是**一个数组**（JSX 才是平铺的），两种都要走。
+    if (Array.isArray(value)) { for (const item of value) walk(item); return }
+    if (value === null || value === undefined || typeof value !== 'object') return
+    if (value.type === 'input' && value.props?.type === 'checkbox') found.push(value)
+    walk(value.children ?? [])
+  }
+  walk([tree])
+  return found
+}
+
+/** 一个按 `data-workspace-option` 认出来的复选项（'' = 「未安排」那一项）。 */
+function optionBox(tree, id) {
+  const node = checkboxes(tree).find((n) => n.props?.['data-workspace-option'] === id)
+  assert.ok(node, `面板里没有「${id === '' ? '未安排' : id}」那一项：${checkboxes(tree).map((n) => n.props?.['data-workspace-option'])}`)
+  return node
+}
+
+test('a row bound to several workspaces shows the primary title and +N', async () => {
+  const { stub } = serveMultiBoard(multiTask({ ids: ['w_1', 'w_2'] }))
+  const panel = await mountPanel()
+  const realFetch = globalThis.fetch
+  globalThis.fetch = stub
+  try {
+    panel.draw(true)
+    await panel.tick()
+    await panel.tick()
+    // 多个：主工作区标题 + ` +N`（N 是**其余**的个数）。
+    assert.equal(flattenText(workspaceButton(panel, '多绑定的一条')), 'popup_rec +1')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('the row workspace cell says 待安排 / one title / title +N', async () => {
+  // 三态放在一起钉：一条没绑、一条绑一个、一条绑三个。
+  const board = [
+    multiTask({ id: 't_none', title: '没绑的' }),
+    multiTask({ id: 't_one', title: '绑一个的', ids: ['w_2'] }),
+    multiTask({ id: 't_many', title: '绑三个的', ids: ['w_1', 'w_2', 'w_3'] }),
+  ]
+  const { stub } = serveStaleBoard(board[0], MULTI_REGISTRY)
+  const serveAll = async (url, init) => {
+    if ((init?.method ?? 'GET') === 'GET' && String(url).endsWith('/list')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: board }) }
+    }
+    return stub(url, init)
+  }
+  const panel = await mountPanel()
+  const realFetch = globalThis.fetch
+  globalThis.fetch = serveAll
+  try {
+    panel.draw(true)
+    await panel.tick()
+    await panel.tick()
+    assert.equal(flattenText(workspaceButton(panel, '没绑的')), '待安排')
+    assert.equal(flattenText(workspaceButton(panel, '绑一个的')), '项目乙')
+    const many = workspaceButton(panel, '绑三个的')
+    assert.equal(flattenText(many), 'popup_rec +2')
+    // 悬停给完整标题：按钮上永远放不下。
+    assert.match(many.props.title, /popup_rec/)
+    assert.equal(many.props['aria-expanded'], false, '收起态要说自己是收起的')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('ticking a second and third workspace PATCHes the whole list and keeps the panel open', async () => {
+  const task = multiTask({ ids: ['w_1'] })
+  // 真 Host：写进去的列表，下一次读回来就是它。多选面板要连点三次，所以这里
+  // 用的替身必须和 Host 一样"记账"，而不是 `serveStaleBoard` 那种"读停在旧版"。
+  const { stub, state } = serveMultiBoard(task)
+  const panel = await mountPanel()
+  const realFetch = globalThis.fetch
+  globalThis.fetch = stub
+  try {
+    panel.draw(true)
+    await panel.tick()
+    await panel.tick()
+
+    // 1) 点开：浮层里每个工作区一个复选框，当前绑着的那个是勾上的。
+    //    元素在**开之前**取：开之后面板重画会把这个开着的格子也渲染出来。
+    const cell = workspacePickerElement(panel, '多绑定的一条')
+    const opened = renderPicker(panel, '多绑定的一条', undefined, cell)
+    // 点按钮 → `open` 成为 true（同一个 hook 表再渲染一次）。
+    const trigger = findFirst([opened.tree], (n) => n.type === 'button' && n.props?.['data-workspace'] === 'w_1')
+    assert.ok(trigger, `收起态应当有一个工作区按钮：${flattenText(opened.tree)}`)
+    assert.equal(trigger.props['aria-expanded'], false)
+    trigger.props.onClick()
+    const open = renderPicker(panel, '多绑定的一条', opened.table, cell)
+    assert.ok(checkboxes(open.tree).length >= MULTI_REGISTRY.length, `点开之后每个工作区一个复选框：${JSON.stringify(open.tree, (k, v) => (typeof v === 'function' ? '<fn>' : v)).slice(0, 900)}`)
+    // 面板是 `role="group"`，按钮说自己是展开的。
+    const group = findFirst([open.tree], (n) => n.props?.role === 'group')
+    assert.ok(group, '浮层要是 role="group"')
+    const openTrigger = findFirst([open.tree], (n) => n.type === 'button' && n.props?.['aria-expanded'] !== undefined)
+    assert.equal(openTrigger?.props['aria-expanded'], true, '点开之后按钮要说自己是展开的')
+    assert.equal(optionBox(open.tree, 'w_1').props.checked, true, '已绑的 w_1 是勾上的')
+    assert.equal(optionBox(open.tree, 'w_2').props.checked, false)
+    // 主工作区在行尾标「主」。
+    assert.match(flattenText(group), /主/, '第一位要标「主」')
+
+    // 2) 勾第二个：PATCH 发出**整份**列表，面板不关。
+    const writesBefore = state.writes.length
+    await optionBox(open.tree, 'w_2').props.onChange({ target: { checked: true } })
+    await until(() => state.writes.length > writesBefore, '勾第二个工作区没有发出 PATCH')
+    const first = state.writes.at(-1)
+    assert.equal(first.method, 'PATCH')
+    assert.match(first.target, /\/update\?id=t_multi$/)
+    assert.deepEqual(first.body, { workspaces: [
+      { id: 'w_1', path: '/repo/popup_rec' }, { id: 'w_2', path: '/repo/a' },
+    ] }, `body 要带完整列表：${JSON.stringify(first.body)}`)
+    // 等这一笔写**整个**走完（写 + 随后的对账读）：真 React 这时已经重绘过这一行。
+    // 只看"列表变成 2 个"会在中途放行——Host 答应的是旧列表，紧接着又把合并盖掉。
+    await settle(() => state.calls.length)
+    // ★ 「不需要你勾选一个之后它又自动关闭」：同一张表再渲染，复选框还在。
+    const stillOpen = renderPicker(panel, '多绑定的一条', opened.table, freshPicker(panel, '多绑定的一条'))
+    assert.ok(checkboxes(stillOpen.tree).length >= MULTI_REGISTRY.length,
+      '勾完一项面板不许关：还要看得到复选框')
+    assert.equal(optionBox(stillOpen.tree, 'w_2').props.checked, true)
+    assert.equal(optionBox(stillOpen.tree, 'w_1').props.checked, true)
+
+    // 3) 再勾第三个：列表变成 3 个，新勾的追加在末尾。
+    await optionBox(stillOpen.tree, 'w_3').props.onChange({ target: { checked: true } })
+    await until(() => state.writes.length > writesBefore + 1, '勾第三个工作区没有发出 PATCH')
+    const second = state.writes.at(-1)
+    assert.deepEqual(second.body.workspaces.map((item) => item.id), ['w_1', 'w_2', 'w_3'],
+      '新勾的追加在末尾')
+
+    // 4) 再点一次第三个 → 取消：列表回到 2 个，顺序不乱。
+    await settle(() => state.calls.length)
+    const again = renderPicker(panel, '多绑定的一条', opened.table, freshPicker(panel, '多绑定的一条'))
+    await optionBox(again.tree, 'w_3').props.onChange({ target: { checked: false } })
+    await until(() => state.writes.length > writesBefore + 2, '取消勾选没有发出 PATCH')
+    assert.deepEqual(state.writes.at(-1).body.workspaces.map((item) => item.id), ['w_1', 'w_2'])
+
+    // 5) 「完成」按钮关掉它。
+    const finish = findFirst([again.tree], (n) => n.type === 'button' && /完成/.test(flattenText(n)))
+    assert.ok(finish, '面板底部要有「完成」按钮')
+    finish.props.onClick()
+    const closed = renderPicker(panel, '多绑定的一条', opened.table, freshPicker(panel, '多绑定的一条'))
+    assert.equal(checkboxes(closed.tree).length, 0, '点了「完成」就收起')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('unticking the primary workspace promotes the next one', async () => {
+  const task = multiTask({ ids: ['w_1', 'w_2', 'w_3'] })
+  const { stub, state } = serveMultiBoard(task)
+  const panel = await mountPanel()
+  const realFetch = globalThis.fetch
+  globalThis.fetch = stub
+  try {
+    panel.draw(true)
+    await panel.tick()
+    await panel.tick()
+    const cell = workspacePickerElement(panel, '多绑定的一条')
+    const opened = renderPicker(panel, '多绑定的一条', undefined, cell)
+    const trigger = findFirst([opened.tree], (n) => n.type === 'button' && n.props?.['data-workspace'] === 'w_1')
+    trigger.props.onClick()
+    const open = renderPicker(panel, '多绑定的一条', opened.table, cell)
+
+    // 勾掉第一位：剩下第一个顺位成为主（顺序即数组顺序，不再排序）。
+    await optionBox(open.tree, 'w_1').props.onChange({ target: { checked: false } })
+    await until(() => state.writes.length > 0, '勾掉主工作区没有发出 PATCH')
+    assert.deepEqual(state.writes.at(-1).body.workspaces.map((item) => item.id), ['w_2', 'w_3'],
+      '主工作区要顺延到原来第二个')
+
+    await settle(() => state.calls.length)
+    const after = renderPicker(panel, '多绑定的一条', opened.table, freshPicker(panel, '多绑定的一条'))
+    // 「主」标在现在的第一项上（w_2），不是原来那一位。
+    const primaryRow = findFirst([after.tree], (n) => n.props?.['data-workspace-row'] === 'w_2')
+    assert.ok(primaryRow, '每一行要有 data-workspace-row')
+    assert.match(flattenText(primaryRow), /主/)
+    const staleRow = findFirst([after.tree], (n) => n.props?.['data-workspace-row'] === 'w_3')
+    assert.doesNotMatch(flattenText(staleRow), /主/)
+
+    // 「未安排」= 清空整张表。
+    await optionBox(after.tree, '').props.onChange({ target: { checked: true } })
+    await until(() => state.writes.length > 1, '「未安排」没有发出 PATCH')
+    assert.deepEqual(state.writes.at(-1).body, { workspaces: [] })
+    await settle(() => state.calls.length)
+    const empty = renderPicker(panel, '多绑定的一条', opened.table, freshPicker(panel, '多绑定的一条'))
+    const emptyTrigger = findFirst([empty.tree], (n) => n.type === 'button' && n.props?.['data-workspace'] === '')
+    assert.equal(flattenText(emptyTrigger), '待安排', '清空之后回到「待安排」')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// ------------------------------------------------------ v6: 挂会话自动带上工作区
+
+/** 一个假会话服务：`list.getSnapshot()` 答 `byId`，当前会话的 cwd 就是这里给的。 */
+function fakeSessions(byId) {
+  return { list: { getSnapshot: () => ({ byId }) } }
+}
+
+test('linking a session carries the workspace that session runs in', async () => {
+  const server = serveLinkBoard(LINK_BOARD, MULTI_REGISTRY)
+  // 会话跑在 `/repo/a/b/src` 里：最长前缀 → `w_3`（`/repo/a/b`），不是 `w_2`。
+  const view = await mountTabBody({
+    tab: tabInfo(LINK_SESSION_ID),
+    fetchStub: server.fetchStub,
+    services: { sessions: fakeSessions({ [LINK_SESSION_ID]: { sessionId: LINK_SESSION_ID, cwd: '/repo/a/b/src' } }) },
+  })
+  try {
+    const button = view.draw().hosts.find((n) => n.props?.['data-link'] === 't_link_a')
+    assert.ok(button, '第一条没有「挂到这」')
+    await button.props.onClick()
+    await view.panel.tick()
+    await view.panel.tick()
+    const writes = server.writes()
+    assert.equal(writes.length, 1, `应当只发一次写：${JSON.stringify(writes)}`)
+    assert.equal(writes[0].method, 'POST')
+    assert.deepEqual(writes[0].body, {
+      sessionId: LINK_SESSION_ID,
+      workspaceId: 'w_3',
+      workspacePath: '/repo/a/b',
+    }, '挂上会话时要把它所属的工作区一起带上（并进列表，不动主工作区）')
+  } finally {
+    view.restore()
+  }
+})
+
+test('a session whose cwd matches no workspace links without a workspaceId', async () => {
+  const server = serveLinkBoard(LINK_BOARD, MULTI_REGISTRY)
+  const view = await mountTabBody({
+    tab: tabInfo(LINK_SESSION_ID),
+    fetchStub: server.fetchStub,
+    services: { sessions: fakeSessions({ [LINK_SESSION_ID]: { sessionId: LINK_SESSION_ID, cwd: '/nowhere/at/all' } }) },
+  })
+  try {
+    const button = view.draw().hosts.find((n) => n.props?.['data-link'] === 't_link_a')
+    await button.props.onClick()
+    await view.panel.tick()
+    await view.panel.tick()
+    const body = server.writes()[0].body
+    assert.equal(body.sessionId, LINK_SESSION_ID)
+    assert.equal('workspaceId' in body, false, `对不上任何工作区就别带：${JSON.stringify(body)}`)
+    assert.equal('workspacePath' in body, false)
+  } finally {
+    view.restore()
+  }
+})
+
+test('a page with no session service, or a session without a cwd, links exactly as before', async () => {
+  // 没有会话服务：保持现状，不报错。
+  const noService = serveLinkBoard(LINK_BOARD, MULTI_REGISTRY)
+  const first = await mountTabBody({ tab: tabInfo(LINK_SESSION_ID), fetchStub: noService.fetchStub })
+  try {
+    await first.draw().hosts.find((n) => n.props?.['data-link'] === 't_link_a').props.onClick()
+    await first.panel.tick()
+    await first.panel.tick()
+    assert.deepEqual(noService.writes()[0].body, { sessionId: LINK_SESSION_ID })
+  } finally {
+    first.restore()
+  }
+
+  // 会话服务在，但这条会话没有 cwd：同样不带。
+  const noCwd = serveLinkBoard(LINK_BOARD, MULTI_REGISTRY)
+  const second = await mountTabBody({
+    tab: tabInfo(LINK_SESSION_ID),
+    fetchStub: noCwd.fetchStub,
+    services: { sessions: fakeSessions({ [LINK_SESSION_ID]: { sessionId: LINK_SESSION_ID } }) },
+  })
+  try {
+    await second.draw().hosts.find((n) => n.props?.['data-link'] === 't_link_a').props.onClick()
+    await second.panel.tick()
+    await second.panel.tick()
+    assert.deepEqual(noCwd.writes()[0].body, { sessionId: LINK_SESSION_ID })
+  } finally {
+    second.restore()
+  }
+})

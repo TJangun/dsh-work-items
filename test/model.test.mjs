@@ -692,3 +692,68 @@ test('a session can be linked again after it was unlinked', () => {
     '时间线上三次动作都留着',
   )
 })
+
+// ------------------------------------------------ 多工作区：一条工作项涉及多个项目
+
+test('a task can involve several workspaces, and the first one is the primary', () => {
+  const d = doc()
+  const task = model.createTask(d, {
+    title: '跨项目上线',
+    workspaces: [
+      { id: 'w_1', path: '/repo/a' },
+      { id: 'w_2', path: '/repo/b' },
+    ],
+  }, H)
+  assert.deepEqual(task.workspaces, [{ id: 'w_1', path: '/repo/a' }, { id: 'w_2', path: '/repo/b' }])
+  // 单字段是"主工作区"的镜像：开工/工具/报表都还在读它。
+  assert.equal(task.workspaceId, 'w_1')
+  assert.equal(task.workspacePath, '/repo/a')
+})
+
+test('duplicate and empty workspaces collapse to one ordered list', () => {
+  const d = doc()
+  const task = model.createTask(d, {
+    title: 'x',
+    workspaces: [{ id: 'w_2', path: '/b' }, { id: 'w_1', path: '/a' }, { id: 'w_2', path: '/b' }, { id: '', path: '/z' }, 'w_3'],
+  }, H)
+  assert.deepEqual(task.workspaces.map((w) => w.id), ['w_2', 'w_1', 'w_3'])
+  assert.equal(task.workspaceId, 'w_2', '第一个就是主工作区，顺序不许被重排')
+})
+
+test('an old record without workspaces still answers its single binding', () => {
+  const legacy = { id: 't_00000001', title: 'x', workspaceId: 'w_9', workspacePath: '/old' }
+  assert.deepEqual(model.workspacesOf(legacy), [{ id: 'w_9', path: '/old' }])
+  assert.deepEqual(model.workspacesOf({ id: 't_2', title: 'y' }), [])
+})
+
+test('applyPatch replaces the whole list, and the single-field entrance keeps its old meaning', () => {
+  const d = doc()
+  const task = model.createTask(d, { title: 'x', workspaces: [{ id: 'w_1' }, { id: 'w_2' }] }, H)
+  const patched = model.applyPatch(d, task.id, { workspaces: [{ id: 'w_3', path: '/c' }] }, H)
+  assert.deepEqual(patched.workspaces.map((w) => w.id), ['w_3'])
+  assert.equal(patched.workspaceId, 'w_3')
+
+  // 老入口 `workspaceId` 的语义是"绑到这一个"，所以它替换整张表。
+  const single = model.applyPatch(d, task.id, { workspaceId: 'w_7', workspacePath: '/g' }, H)
+  assert.deepEqual(single.workspaces.map((w) => w.id), ['w_7'])
+
+  // 清空：`workspaces: []` 或 `workspaceId: null` 都回到未安排。
+  const cleared = model.applyPatch(d, task.id, { workspaces: [] }, H)
+  assert.deepEqual(cleared.workspaces, [])
+  assert.equal(cleared.workspaceId, null)
+  assert.equal(cleared.workspacePath, '')
+})
+
+test('linking a session merges that session workspace without stealing the primary', () => {
+  const d = doc()
+  const task = model.createTask(d, { title: 'x', workspaces: [{ id: 'w_1', path: '/a' }] }, H)
+  const linked = model.linkSession(d, task.id, 's1', {
+    actor: 'human', now: 2000, workspace: { id: 'w_2', path: '/b' },
+  })
+  assert.deepEqual(linked.workspaces.map((w) => w.id), ['w_1', 'w_2'], '主工作区不动，新的追加在后面')
+  assert.equal(linked.workspaceId, 'w_1')
+
+  // 已有就不重复加。
+  const again = model.linkSession(d, task.id, 's2', { actor: 'human', now: 3000, workspace: { id: 'w_2', path: '/b' } })
+  assert.deepEqual(again.workspaces.map((w) => w.id), ['w_1', 'w_2'])
+})

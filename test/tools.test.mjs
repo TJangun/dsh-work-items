@@ -232,8 +232,10 @@ test('task_list returns compact rows without the activity trail', async () => {
   assert.equal(value.count, 1)
   const [row] = value.tasks
   assert.deepEqual(Object.keys(row).sort(), [
-    'createdAt', 'doneAt', 'id', 'itemProgress', 'reviewPending', 'startedAt', 'status', 'title', 'workspacePath',
+    'createdAt', 'doneAt', 'id', 'itemProgress', 'reviewPending', 'startedAt', 'status', 'title', 'workspacePath', 'workspaces',
   ])
+  // 多工作区字段跟着行一起出去：模型要能看见"这条横跨哪几个项目"。
+  assert.deepEqual(row.workspaces, [])
   assert.equal(row.id, task.id)
   assert.equal(row.title, '写周报')
   assert.equal(row.workspacePath, '/work/a')
@@ -791,4 +793,91 @@ test('task_complete refuses even if the service lets a claim through on a done i
     true,
     '失败不能渲染成成功',
   )
+})
+
+// ------------------------------- 「新建」先看本会话挂了谁：默认加到那条的子项里
+
+/** Create a task and link `sessionId` to it, so the session has a mounted item. */
+async function withLinkedTask(service, sessionId, title = '已挂的那件事') {
+  const task = await service.create({ title })
+  await service.linkSession(task.id, sessionId, 'human')
+  return task
+}
+
+test('proposing in a session with one linked task becomes a sub-item, not a proposal', async () => {
+  const service = await makeService()
+  const task = await withLinkedTask(service, 'sess-1')
+  const defs = createTools(service)
+  const value = await call(defs, 'task_propose', { title: '顺手记下的那一步', reason: '属于这件事' }, execAt('/work/a', 'sess-1'))
+  assert.equal(value.ok, true)
+  assert.equal(value.kind, 'item', '默认应当加成子项')
+  assert.equal(value.taskId, task.id)
+  assert.ok(value.itemId)
+  // 子项真的在那儿，而且**没有**产生提案。
+  const after = await service.get(task.id)
+  assert.deepEqual(after.items.map((item) => item.text), ['顺手记下的那一步'])
+  assert.deepEqual(after.items[0].doneBy, null)
+  assert.deepEqual(await service.listProposals({ state: 'all' }), [])
+})
+
+test('kind=task still proposes a separate item even when the session is linked', async () => {
+  const service = await makeService()
+  await withLinkedTask(service, 'sess-1')
+  const defs = createTools(service)
+  const value = await call(defs, 'task_propose', {
+    title: '另一件独立的事', reason: '和手上这件没关系', kind: 'task',
+  }, execAt('/work/a', 'sess-1'))
+  assert.equal(value.ok, true)
+  assert.equal(value.kind, 'task')
+  assert.ok(value.proposalId)
+  const pending = await service.listProposals({ state: 'pending' })
+  assert.equal(pending.length, 1, '独立的事仍然进「待创建」等人点头')
+})
+
+test('with no linked task a proposal is still the default', async () => {
+  const service = await makeService()
+  const defs = createTools(service)
+  const value = await call(defs, 'task_propose', { title: '新的事', reason: '值得记' }, execAt('/work/a', 'sess-none'))
+  assert.equal(value.kind, 'task')
+  assert.ok(value.proposalId)
+})
+
+test('kind=item without a linked task is refused with the way out', async () => {
+  const service = await makeService()
+  const defs = createTools(service)
+  const value = await call(defs, 'task_propose', { title: 'x', reason: 'y', kind: 'item' }, execAt('/work/a', 'sess-none'))
+  assert.equal(value.ok, false)
+  assert.equal(value.code, 'bad-request')
+  assert.match(value.message, /task_propose\(\{kind:"task"\}\)/)
+})
+
+test('two linked tasks are ambiguous until the caller names one', async () => {
+  const service = await makeService()
+  const first = await withLinkedTask(service, 'sess-2', '第一条')
+  const second = await withLinkedTask(service, 'sess-2', '第二条')
+  const defs = createTools(service)
+  const vague = await call(defs, 'task_propose', { title: 'x', reason: 'y' }, execAt('/work/a', 'sess-2'))
+  assert.equal(vague.ok, false, '挂了两条就不许猜')
+  assert.match(vague.message, /taskId/)
+  assert.ok(vague.message.includes(first.id) && vague.message.includes(second.id), '要把候选报出来')
+
+  // 点名就照办。
+  const named = await call(defs, 'task_propose', { title: '点名加的子项', reason: 'z', taskId: second.id }, execAt('/work/a', 'sess-2'))
+  assert.equal(named.ok, true)
+  assert.equal(named.taskId, second.id)
+  assert.equal((await service.get(first.id)).items.length, 0)
+  assert.deepEqual((await service.get(second.id)).items.map((item) => item.text), ['点名加的子项'])
+})
+
+test('a description that does not fit on one sub-item line lands in the notes', async () => {
+  const service = await makeService()
+  const task = await withLinkedTask(service, 'sess-3')
+  const defs = createTools(service)
+  const value = await call(defs, 'task_propose', {
+    title: '一步', reason: 'r', description: '验收标准：跑通端到端',
+  }, execAt('/work/a', 'sess-3'))
+  assert.equal(value.ok, true)
+  const after = await service.get(task.id)
+  assert.deepEqual(after.items.map((item) => item.text), ['一步'])
+  assert.ok(after.activity.some((entry) => String(entry.summary).includes('验收标准：跑通端到端')), '说明要留在进展里')
 })

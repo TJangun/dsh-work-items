@@ -662,3 +662,22 @@ test('service.report aggregates tasks written through the real service', async (
   assert.ok(!('activity' in report.tasks[0]))
   void a
 })
+
+test('a task spanning two workspaces shows up in both groups but counts once in totals', () => {
+  const at = Date.parse('2026-11-25T10:00:00.000Z')
+  const report = buildReport([{
+    id: 't_multi', title: '跨项目上线', status: 'done',
+    createdAt: at, startedAt: at, doneAt: at, updatedAt: at,
+    workspaceId: 'w_1', workspacePath: '/a',
+    workspaces: [{ id: 'w_1', path: '/a' }, { id: 'w_2', path: '/b' }],
+    sessions: [], items: [], activity: [],
+  }], { from: '2026-11-24', to: '2026-11-30', now: at })
+  // 分组表：两个项目各担一次。
+  assert.deepEqual(
+    report.byWorkspace.map((row) => [row.workspaceId, row.created, row.done]),
+    [['w_1', 1, 1], ['w_2', 1, 1]],
+  )
+  // 总数：仍是"一件事"，不许被算成两件。
+  assert.equal(report.totals.created, 1)
+  assert.equal(report.totals.done, 1)
+})

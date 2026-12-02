@@ -17,7 +17,7 @@ import { createService, resolveStoreFile } from './lib/service.js'
 import { createTools, selectTools } from './lib/tools.js'
 
 /** Must equal package.json's version (kept in sync by a manifest test). */
-export const VERSION = '0.1.0'
+export const VERSION = '0.3.0'
 
 /** Plugin id; also the Loader row id in cordis.patch.yml. */
 export const name = 'dsh-tasks'
@@ -55,7 +55,9 @@ const GUIDANCE_ORDER = 9000
  */
 export const GUIDANCE = [
   '【dsh-tasks 工作项】用户有一份跨会话的工作项盘（面板「工作项」）。你只有两个入口，且都只是提交、当场不生效：',
-  '- `task_propose`：提**新**工作项 → 进「待创建」，用户接受才建。回复「已提交提案，等你在面板确认」。',
+  '- `task_propose`：叫「新建」时先看本会话挂了谁——**挂了工作项就默认加成那条的子项**'
+  + '（回复「已加到某某的子项里」）；会话没挂载、或这件事跟手上那条无关时，用 `kind:"task"`'
+  + '提一条**独立**的新工作项，进「待创建」等用户点头。',
   '- `task_complete`：提交**完成声明** → 进「待确认」，状态不变，用户点头才算做完。别写成「已完成」。',
   '**值得提案**：要来回几轮才交付、要产出交付物、或要跨会话跟进的事。`reason` 用一句话说清为什么值得记。该提就提——人点头只是一道闸，不是不提的理由。',
   '**别提案**：一次能答完的、闲聊、纯查询（查清单用 `task_list`）；「要不要做 X」「选 A 还是 B」是问题，直接在对话里问。进展写 `task_note`，别改写 `description`（那是用户自己的字）。',
