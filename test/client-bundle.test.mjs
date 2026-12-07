@@ -34,7 +34,14 @@ function makeReact() {
     useState: (value) => [typeof value === 'function' ? value() : value, () => {}],
     useEffect: () => {},
     useMemo: (fn) => fn(),
-    useCallback: (fn) => fn,
+    useCallback: (fn, deps) => {
+      const key = `${hooks.scope}#cb${hooks.callbackSeq++}`
+      const prev = hooks.callbacks.get(key)
+      // deps 省略时 React 每次返回新函数（和真实行为一致）。
+      if (prev !== undefined && deps !== undefined && sameDeps(prev.deps, deps)) return prev.fn
+      hooks.callbacks.set(key, { deps, fn })
+      return fn
+    },
     useRef: (value) => ({ current: value }),
     Component: class Component {
       constructor(props) { this.props = props; this.state = {} }
@@ -227,6 +234,14 @@ async function mountPanel({ locale = 'zh', services = undefined, throwOn = [] } 
   // `slots` is swapped to a component's own table while that instance renders
   // (see `flatten`); `panelSlots` is the table it is swapped back to.
   const panelSlots = []
+  /** Shallow deps comparison, as React does for useCallback/useMemo. */
+  const sameDeps = (left, right) => (
+    left === right
+    || (Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((value, index) => Object.is(value, right[index])))
+  )
+
   const hooks = {
     slots: [], cursor: 0, effect: null, rest: [], ownRest: [], scope: '',
     // `hooks.render` is what a `setState` calls; `rendering`/`pending` model
@@ -237,6 +252,15 @@ async function mountPanel({ locale = 'zh', services = undefined, throwOn = [] } 
     // 所以只改一个普通对象（不 setState）的话，敲进去的字会被立刻还原——输入法
     // 连候选都组不出来。
     renders: 0,
+    // `useCallback(fn, deps)` 在真实 React 里**只按 deps 记忆**：deps 不变时返回
+    // 上一次那个函数对象。替身以前直接把 fn 返回，等于每次渲染都新建一个闭包，
+    // 于是"闭包捕获了第一帧的对象"这类 bug（例如 useRef 缺失、写成 `{current}`）
+    // 在测试里永远复现不出来——生产上却每次都炸。
+    //
+    // 键是 `${组件路径}#cb${该组件本次渲染里的第几个 useCallback}`，值记 deps 与
+    // 函数。组件路径稳定，序号也稳定，所以同一个调用点每次都能对上。
+    callbacks: new Map(),
+    callbackSeq: 0,
   }
 
   /** Walk position: which slot table is being filled, and where. */
@@ -368,15 +392,18 @@ async function mountPanel({ locale = 'zh', services = undefined, throwOn = [] } 
   const withTable = (path, fn) => {
     const outer = frame()
     const outerScope = hooks.scope
+    const outerSeq = hooks.callbackSeq
     hooks.slots = tableFor(path)
     hooks.cursor = 0
     hooks.scope = path
+    hooks.callbackSeq = 0
     try {
       return fn()
     } finally {
       hooks.slots = outer.slots
       hooks.cursor = outer.cursor
       hooks.scope = outerScope
+      hooks.callbackSeq = outerSeq
     }
   }
 
@@ -3254,11 +3281,9 @@ test('a description the Host normalised does not get written twice', async () =>
     await panel.tick()
     assert.equal(patched.length, 1, `规整过的描述不该被重复写：${JSON.stringify(patched)}`)
     assert.deepEqual(patched, ['  登录态过期  '])
-    // 编辑器跟着显示的是**服务端读回来**的那一版，而不是用户敲的原串。
-    // 这个假 Host 的 list 返回 `normalize(patched.at(-1))`，也就是裁掉空白的版本。
-    // （旧断言期待空串——那其实是在给"读到了写入前的旧行"这个 bug 背书。）
-    assert.notEqual(textarea().props.value, '  登录态过期  ', '编辑器应当切到服务端那一版')
-    assert.equal(textarea().props.value, '登录态过期')
+    // 编辑器里保留**用户自己敲的那一版**（含首尾空白）：保存的回声不再改写
+    // 用户眼前的内容。改写过一次就是"失焦后内容变回去"那条反馈的来源。
+    assert.equal(textarea().props.value, '  登录态过期  ', '保存不该改写编辑器里的内容')
   } finally {
     globalThis.fetch = realFetch
   }

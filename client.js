@@ -2317,18 +2317,17 @@ window.__ModuleLoader__.load({
               draft.saved = serverValue
               return false
             }
-            const value = typeof fresh?.description === 'string' ? fresh.description : sending
-            draft.saved = value
-            // 编辑器只在"用户没再敲过"的时候才拉回服务端那一版。
+            // 保存**只更新水位线，不动编辑器**。
             //
-            // 这一趟保存是**在飞的**：用户完全可能点回来接着敲（敲完点别处会失焦
-            // 触发保存，再点回来继续敲是再普通不过的动作）。无条件把编辑器设成
-            // 服务端那版，等于用"保存开始时的那段文字"覆盖用户刚敲的东西——表现
-            // 就是"描述里打不进字，一敲就被打回上一版"。
-            if (draft.description === sending) {
-              draft.description = value
-              bumpDraft((n) => n + 1)
-            }
+            // 编辑器里的内容归用户：保存走一趟再回来，中间用户可能继续敲、
+            // 也可能点了别处（失焦）。任何"把编辑器设成服务端那一版"的写法，都会
+            // 在某些时序下用旧文本盖掉用户刚写的字——这正是"失焦后内容变回去"
+            // 那条反馈。服务端的回声只用来判断"下次还需不需要再写"（`saved`），
+            // 不用来改写用户眼前的东西。
+            // 水位线记**这次发出去的那一版**：它和编辑器里的内容一致，所以
+            // "内容没变就不再写"这条判断成立；服务端可能把它裁掉空白，但那不影响
+            // 判断（再比一次也不会相等地变化），也不会把用户眼前的字改掉。
+            draft.saved = sending
             return true
           } catch {
             // 没写进去：水位线退回服务端上一次的值。**这是有意的重试**——下一次
@@ -3144,16 +3143,11 @@ window.__ModuleLoader__.load({
 
       // 最新一版的列表。`task` 是某次渲染的快照；写完之后要读到 reload 带回来
       // 的那一版（Host 可能规整过描述/子项），所以另存一份可读的引用。
-      const tasksRef = { current: tasks }
       /**
-       * 最近一次 `reload()` **真正读回来**的列表。
-       *
-       * 写完之后要"交还服务端那一版"，而 `tasksRef.current` 是**发起写入那一帧**
-       * 的快照：`setTasks()` 只是排队，写函数的 `await` 返回时 React 还没重渲染，
-       * 所以从它里面查到的永远是写之前那一行。用它判断"落库后是什么样"，得到的
-       * 是旧值——失焦保存后编辑器被打回上一版，就是这条路径。
+       * `setTasks()` 只是排队，写函数的 `await` 返回时 React 还没重渲染，所以
+       * 光有 `tasksRef` 也不够：它要等下一帧才更新。`reload` 在成功后把读回来的
+       * 列表同步记进 `freshTasksRef`，写完之后就从这里取"服务端那一版"。
        */
-      const freshTasksRef = { current: tasks }
       const [proposals, setProposals] = useState([])
       const [title, setTitle] = useState('')
       const [error, setError] = useState('')
@@ -3205,6 +3199,19 @@ window.__ModuleLoader__.load({
       // 顺序与 `visible` 一致。map 是常驻的键：重渲染不会换对象、也不随行数缩水。
       const rowRefs = useRowRefs()
       const [, bumpLang] = useState(0)
+
+      /**
+       * 最新的任务列表，以及"最近一次 `reload()` 真正读回来"的那份。
+       *
+       * 两个都必须用 `useRef`（**稳定的同一个对象**），不能用 `{ current: tasks }`：
+       * `reload` 是 `useCallback(…, [])`，只在首次渲染创建一次，它闭包捕获的是
+       * **第一帧**那个对象。每帧新建对象的写法会让 reload 往一个没人读的旧盒子里
+       * 写入，而读的那一方拿到的永远是它自己那一帧的旧快照 —— 表现就是写完再读，
+       * 读到的是写之前的值（失焦保存把编辑器打回上一版）。
+       */
+      const tasksRef = useRef(tasks)
+      tasksRef.current = tasks
+      const freshTasksRef = useRef(tasks)
 
       /**
        * Read both lists. Never touches the error banner: it reports the outcome

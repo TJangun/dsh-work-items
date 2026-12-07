@@ -17,7 +17,7 @@ import { createService, resolveStoreFile } from './lib/service.js'
 import { createTools, selectTools } from './lib/tools.js'
 
 /** Must equal package.json's version (kept in sync by a manifest test). */
-export const VERSION = '0.3.3'
+export const VERSION = '0.3.4'
 
 /** Plugin id; also the Loader row id in cordis.patch.yml. */
 export const name = 'dsh-tasks'
