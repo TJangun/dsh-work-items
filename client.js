@@ -3145,6 +3145,15 @@ window.__ModuleLoader__.load({
       // 最新一版的列表。`task` 是某次渲染的快照；写完之后要读到 reload 带回来
       // 的那一版（Host 可能规整过描述/子项），所以另存一份可读的引用。
       const tasksRef = { current: tasks }
+      /**
+       * 最近一次 `reload()` **真正读回来**的列表。
+       *
+       * 写完之后要"交还服务端那一版"，而 `tasksRef.current` 是**发起写入那一帧**
+       * 的快照：`setTasks()` 只是排队，写函数的 `await` 返回时 React 还没重渲染，
+       * 所以从它里面查到的永远是写之前那一行。用它判断"落库后是什么样"，得到的
+       * 是旧值——失焦保存后编辑器被打回上一版，就是这条路径。
+       */
+      const freshTasksRef = { current: tasks }
       const [proposals, setProposals] = useState([])
       const [title, setTitle] = useState('')
       const [error, setError] = useState('')
@@ -3213,6 +3222,8 @@ window.__ModuleLoader__.load({
           const proposalList = Array.isArray(nextProposals) ? nextProposals : []
           setTasks(taskList)
           setProposals(proposalList)
+          // 同步记一份给"写完之后读回"用：state 要等到下一次渲染才可见。
+          freshTasksRef.current = taskList
           return { ok: true, message: '' }
         } catch (reason) {
           return { ok: false, message: message(reason) }
@@ -3799,7 +3810,10 @@ window.__ModuleLoader__.load({
         const ok = await run(action)
         // 兜底对象也带 `ok: true`：写成功但还没读回来的那一下，`?? task` 出来的
         // 是**旧的**行对象，直接返回它会被当成"失败"。
-        const data = tasksRef.current.find((item) => item?.id === task.id) ?? { ...task, ok: true }
+        // 先看最近一次 reload 的结果，再看这一帧的快照：前者才是写完之后的世界。
+        const data = freshTasksRef.current.find((item) => item?.id === task.id)
+          ?? tasksRef.current.find((item) => item?.id === task.id)
+          ?? { ...task, ok: true }
         return { ...data, ok: ok !== false }
       }
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-tasks",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "description": "工作项：绑定工作区、一键开工、创建与完成都由人拍板的 DSH 任务盘。",

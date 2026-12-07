@@ -3254,11 +3254,11 @@ test('a description the Host normalised does not get written twice', async () =>
     await panel.tick()
     assert.equal(patched.length, 1, `规整过的描述不该被重复写：${JSON.stringify(patched)}`)
     assert.deepEqual(patched, ['  登录态过期  '])
-    // 编辑器里显示的仍是服务端回来的规整版本。
     // 编辑器跟着显示的是**服务端读回来**的那一版，而不是用户敲的原串。
-    // （这个假 Host 的 list 只回 description，所以这里就是规整后的空串。）
+    // 这个假 Host 的 list 返回 `normalize(patched.at(-1))`，也就是裁掉空白的版本。
+    // （旧断言期待空串——那其实是在给"读到了写入前的旧行"这个 bug 背书。）
     assert.notEqual(textarea().props.value, '  登录态过期  ', '编辑器应当切到服务端那一版')
-    assert.equal(textarea().props.value, '')
+    assert.equal(textarea().props.value, '登录态过期')
   } finally {
     globalThis.fetch = realFetch
   }
@@ -7387,5 +7387,44 @@ test('typing in a sub-item re-renders too', async () => {
     assert.equal(inputOf().props.value, '复现步骤补齐')
   } finally {
     assert.ok(panel)
+  }
+})
+
+test('a successful blur-save keeps the text the user typed', async () => {
+  // 用户实测：「失焦之后内容变回去了，但是 cmd+enter 又出来了」。
+  //
+  // 保存成功后，代码要从"服务端那一版"取回描述填回编辑器。但它读的是
+  // `tasksRef.current` —— 那是**发起保存那一帧**的列表快照（`reload()` 的
+  // `setTasks` 还没重渲染），于是拿到的是写之前的旧描述，编辑器被改回去。
+  const { panel, restore } = await mountBoard([detailTask()])
+  const realFetch = globalThis.fetch
+  let board = [detailTask()]
+  globalThis.fetch = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    const target = String(url)
+    if (method === 'GET' && target.endsWith('/workspaces')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: [] }) }
+    }
+    if (method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: target.endsWith('/list') ? board : [] }) }
+    }
+    const body = init?.body === undefined ? undefined : JSON.parse(init.body)
+    board = board.map((task) => (task.id === 't_1' ? { ...task, ...body } : task))
+    return { ok: true, status: 200, json: async () => ({ ok: true, data: board[0] }) }
+  }
+  try {
+    expandRow(panel, 't_1')
+    const area = () => findFirst([detailBlock(panel, 't_1')], (n) => n.type === 'textarea')
+    area().props.onChange({ target: { value: '新写的内容' } })
+    area().props.onBlur()
+    await panel.tick()
+    await panel.tick()
+    await panel.tick()
+    assert.equal(area().props.value, '新写的内容', '失焦保存把用户写的内容改回旧版了')
+    assert.equal(board.length, 1)
+    assert.equal(board[0].description, '新写的内容', '服务端确实存住了')
+  } finally {
+    globalThis.fetch = realFetch
+    restore()
   }
 })
