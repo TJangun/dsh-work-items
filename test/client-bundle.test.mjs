@@ -7269,3 +7269,73 @@ test('a page with no session service, or a session without a cwd, links exactly 
     second.restore()
   }
 })
+
+test('typing in the description textarea survives the next render', async () => {
+  // 用户报过"描述里不太能打字"。数据通路（onChange → 草稿 → PATCH）一直是对的，
+  // 但没人钉住**渲染出来的值**：受控输入必须在下一次渲染时等于用户敲的那一版，
+  // 否则每敲一下都会被一次重渲染打回去。
+  const { panel } = await mountBoard([detailTask()])
+  try {
+    expandRow(panel, 't_1')
+    const textareaOf = () => findFirst([detailBlock(panel, 't_1')], (n) => n.type === 'textarea')
+    const area = textareaOf()
+    assert.equal(area.props.value, '登录态过期')
+
+    area.props.onChange({ target: { value: '登录态过期（复现步骤已补）' } })
+    // 事件之后必须重渲染一次，值要跟着走。
+    assert.equal(textareaOf().props.value, '登录态过期（复现步骤已补）', '敲进去的字被渲染打回去了')
+
+    // 连续敲（不等保存）：每一次都要保留。
+    textareaOf().props.onChange({ target: { value: '登录态过期（复现步骤已补）\n第二行' } })
+    assert.equal(textareaOf().props.value, '登录态过期（复现步骤已补）\n第二行')
+  } finally {
+    // 收尾：不留草稿给别的用例。
+    const { panel: p } = { panel }
+    assert.ok(p)
+  }
+})
+
+test('a save that lands late must not overwrite what the user typed since', async () => {
+  // 真实场景：敲完点别处（触发保存）→ 又点回来接着敲。PATCH + reload 回来后，
+  // 代码把编辑器的值拉回"服务端那一版"（= 保存时的旧文本），用户刚敲的字被抹掉。
+  // 表现就是"描述里不太能打字"：每敲几下就被打回上一版。
+  const { panel, restore } = await mountBoard([detailTask()])
+  const realFetch = globalThis.fetch
+  let releaseWrite
+  const gate = new Promise((resolve) => { releaseWrite = resolve })
+  let board = [detailTask()]
+  globalThis.fetch = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    const target = String(url)
+    if (method === 'GET' && target.endsWith('/workspaces')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: [] }) }
+    }
+    if (method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, data: target.endsWith('/list') ? board : [] }) }
+    }
+    const body = init?.body === undefined ? undefined : JSON.parse(init.body)
+    // 写在这里"卡住"，模拟慢网：让用户有机会在它回来之前继续敲。
+    await gate
+    board = board.map((task) => (task.id === 't_1' ? { ...task, ...body } : task))
+    return { ok: true, status: 200, json: async () => ({ ok: true, data: board[0] }) }
+  }
+  try {
+    expandRow(panel, 't_1')
+    const area = () => findFirst([detailBlock(panel, 't_1')], (n) => n.type === 'textarea')
+    // 1) 敲一版，失焦 → 保存开始（在飞）
+    area().props.onChange({ target: { value: '第一版' } })
+    area().props.onBlur()
+    // 2) 保存还没回来，用户接着敲
+    area().props.onChange({ target: { value: '第一版 + 我又敲了一些' } })
+    // 3) 慢写回来了
+    releaseWrite()
+    await panel.tick()
+    await panel.tick()
+    await panel.tick()
+    // ★ 用户后敲的那一版必须还在。
+    assert.equal(area().props.value, '第一版 + 我又敲了一些', '在飞的保存把后来敲的字覆盖掉了')
+  } finally {
+    globalThis.fetch = realFetch
+    restore()
+  }
+})

@@ -2308,9 +2308,13 @@ window.__ModuleLoader__.load({
             }
             const value = typeof fresh?.description === 'string' ? fresh.description : sending
             draft.saved = value
-            // 编辑器跟着显示服务端那一版，否则"值变了、界面没有"，下一次失焦
-            // 又会被判成一次新的改动。
-            draft.description = value
+            // 编辑器只在"用户没再敲过"的时候才拉回服务端那一版。
+            //
+            // 这一趟保存是**在飞的**：用户完全可能点回来接着敲（敲完点别处会失焦
+            // 触发保存，再点回来继续敲是再普通不过的动作）。无条件把编辑器设成
+            // 服务端那版，等于用"保存开始时的那段文字"覆盖用户刚敲的东西——表现
+            // 就是"描述里打不进字，一敲就被打回上一版"。
+            if (draft.description === sending) draft.description = value
             return true
           } catch {
             // 没写进去：水位线退回服务端上一次的值。**这是有意的重试**——下一次
