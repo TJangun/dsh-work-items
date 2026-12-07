@@ -232,6 +232,11 @@ async function mountPanel({ locale = 'zh', services = undefined, throwOn = [] } 
     // `hooks.render` is what a `setState` calls; `rendering`/`pending` model
     // React's "queue it, commit after this pass".
     render: () => {}, rendering: false, pending: false,
+    // 每次组件树被重新渲染就 +1。用来钉住"受控输入必须触发重渲染"这条契约：
+    // React 在一个 input 事件处理完之后会把 DOM 值恢复成当前 props 的值，
+    // 所以只改一个普通对象（不 setState）的话，敲进去的字会被立刻还原——输入法
+    // 连候选都组不出来。
+    renders: 0,
   }
 
   /** Walk position: which slot table is being filled, and where. */
@@ -449,6 +454,7 @@ async function mountPanel({ locale = 'zh', services = undefined, throwOn = [] } 
   }
   /** Render once, saving and restoring the walk frame around it. */
   function render() {
+    hooks.renders += 1
     // A new pass: collect the effects it declares. A later pass re-renders a
     // committed tree, so its list is not the mount's — `start()` keeps the
     // first one (see `hooks.effects.mount`).
@@ -7337,5 +7343,49 @@ test('a save that lands late must not overwrite what the user typed since', asyn
   } finally {
     globalThis.fetch = realFetch
     restore()
+  }
+})
+
+test('typing in the description re-renders, so React cannot revert the DOM value', async () => {
+  // 用户实测：「光标能点进去，敲一个字立刻消失，输入法都打不出来」。
+  //
+  // 根因不是数据通路，而是**没有触发重渲染**：React 处理完一个 input 事件后会把
+  // DOM 的值恢复成"当前 props 里的 value"。描述框的 onChange 只改了一个普通对象
+  // （`detailDrafts[taskId].description`），没有 setState，于是 React 认为值没变，
+  // 把刚敲的字还原掉。IME 因此连候选都组不出来。
+  //
+  // 这条用例钉的是那条契约：**敲一个字必须让组件重渲染一次**。
+  const { panel } = await mountBoard([detailTask()])
+  try {
+    expandRow(panel, 't_1')
+    const area = () => findFirst([detailBlock(panel, 't_1')], (n) => n.type === 'textarea')
+    // 取值本身会渲染一次，所以基线要在拿到节点**之后**再记。
+    const node = area()
+    const baseline = panel.hooks.renders
+    node.props.onChange({ target: { value: '登录态过期（复现）' } })
+    assert.ok(
+      panel.hooks.renders > baseline,
+      '描述框改了内容却没有重渲染——React 会把 DOM 值恢复成旧 props，用户敲的字立刻消失',
+    )
+    assert.equal(area().props.value, '登录态过期（复现）')
+  } finally {
+    assert.ok(panel)
+  }
+})
+
+test('typing in a sub-item re-renders too', async () => {
+  // 子项输入是同一个毛病：`editItem` 只改 `draft.items`，没有 setState。
+  const { panel } = await mountBoard([detailTask()])
+  try {
+    expandRow(panel, 't_1')
+    const inputOf = () => findFirst([detailBlock(panel, 't_1')],
+      (n) => n.type === 'input' && n.props?.['data-item'] !== undefined)
+    const node = inputOf()
+    const baseline = panel.hooks.renders
+    node.props.onChange({ target: { value: '复现步骤补齐' } })
+    assert.ok(panel.hooks.renders > baseline, '子项输入改了内容却没有重渲染')
+    assert.equal(inputOf().props.value, '复现步骤补齐')
+  } finally {
+    assert.ok(panel)
   }
 })

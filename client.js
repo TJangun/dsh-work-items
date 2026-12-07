@@ -2265,9 +2265,20 @@ window.__ModuleLoader__.load({
       })
       const description = draft.description
       const items = draft.items
-      const setDescription = (next) => { draft.description = next }
-      const setItems = (next) => { draft.items = next }
-      const setFocusIndex = (next) => { draft.focus = next }
+      /**
+       * 草稿住在 `detailDrafts` 里（跟着工作项，不跟着组件实例），但**写它必须
+       * 触发一次重渲染**。
+       *
+       * 这不是"顺手加一下"：React 处理完一个 input 事件后，会把 DOM 的值恢复成
+       * 当前 props 里的 `value`。这些输入是受控的（`value={draft.description}`），
+       * 所以只改一个普通对象、不 setState，React 就认为"值没变"，把用户刚敲的字
+       * 还原回去——表现是光标能进、敲一个字立刻消失，输入法连候选都组不出来。
+       * 以前它看起来能用，是因为别的更新（轮询、写盘后的 reload）偶尔碰巧重渲染了。
+       */
+      const [, bumpDraft] = useState(0)
+      const setDescription = (next) => { draft.description = next; bumpDraft((n) => n + 1) }
+      const setItems = (next) => { draft.items = next; bumpDraft((n) => n + 1) }
+      const setFocusIndex = (next) => { draft.focus = next; bumpDraft((n) => n + 1) }
       // 焦点要落在目标行的**末尾**还是行首：退格是"回到上面那一条继续说"，
       // 回车是"新起一条"，两者不一样。
       const setFocusAtEnd = (next) => { draft.focusAtEnd = next >= 0 }
@@ -2314,7 +2325,10 @@ window.__ModuleLoader__.load({
             // 触发保存，再点回来继续敲是再普通不过的动作）。无条件把编辑器设成
             // 服务端那版，等于用"保存开始时的那段文字"覆盖用户刚敲的东西——表现
             // 就是"描述里打不进字，一敲就被打回上一版"。
-            if (draft.description === sending) draft.description = value
+            if (draft.description === sending) {
+              draft.description = value
+              bumpDraft((n) => n + 1)
+            }
             return true
           } catch {
             // 没写进去：水位线退回服务端上一次的值。**这是有意的重试**——下一次
