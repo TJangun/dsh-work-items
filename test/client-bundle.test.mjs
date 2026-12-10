@@ -2866,6 +2866,39 @@ test('the sub-item input blur flushes the description too', async () => {
   }
 })
 
+test('输入法确认候选词的回车不会新增子项', async () => {
+  const { panel, server, restore } = await mountBoard([detailTask()])
+  try {
+    expandRow(panel, 't_1')
+    const itemInputs = () => panel.refresh().hosts.filter((n) => n.type === 'input' && n.props?.['data-item'] !== undefined)
+    assert.equal(itemInputs().length, 2)
+
+    // 四种标记都代表"这次回车属于输入法"：Chrome/Safari 给 isComposing，
+    // 有的阶段只给 229；React 合成事件通过 nativeEvent 暴露。
+    const composing = [
+      { isComposing: true },
+      { nativeEvent: { isComposing: true } },
+      { keyCode: 229 },
+      { nativeEvent: { keyCode: 229 } },
+    ]
+    for (const extra of composing) {
+      let prevented = false
+      itemInputs()[0].props.onKeyDown({ key: 'Enter', preventDefault() { prevented = true }, ...extra })
+      assert.equal(prevented, false, `合成期不该吃掉回车：${JSON.stringify(extra)}`)
+      assert.equal(itemInputs().length, 2, `合成期不该新增子项：${JSON.stringify(extra)}`)
+    }
+    assert.equal(server.nonGet, 0, '合成期的回车不该发请求')
+
+    // 合成结束后的普通回车照旧：仍然加一行。
+    let prevented = false
+    itemInputs()[0].props.onKeyDown({ key: 'Enter', isComposing: false, preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(itemInputs().length, 3)
+  } finally {
+    restore()
+  }
+})
+
 test('Enter adds a sub-item row, Backspace removes an empty one, and focus follows', async () => {
   const { panel, server, restore } = await mountBoard([detailTask()])
   try {

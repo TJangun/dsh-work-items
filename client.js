@@ -2202,6 +2202,21 @@ window.__ModuleLoader__.load({
       return role === 'textbox' || role === 'combobox'
     }
 
+    /**
+     * 输入法正在合成（中文/日文用 Enter 确认候选词）时的那次按键，不属于编辑器。
+     *
+     * Chrome / Safari 在合成期会给 `isComposing=true` 或 `keyCode=229`；React 的
+     * 合成事件要把 `nativeEvent` 一起看。两处都判，是因为不同浏览器/不同阶段
+     * （候选词确认的那一下）只带其中一个标记。
+     */
+    function isComposingEvent(event) {
+      if (event === null || event === undefined) return false
+      if (event.isComposing === true || event.keyCode === 229) return true
+      const native = event.nativeEvent
+      return native !== null && native !== undefined
+        && (native.isComposing === true || native.keyCode === 229)
+    }
+
     // ------------------------------------------------------- 详情抽屉（四块）
 
     /**
@@ -2400,6 +2415,8 @@ window.__ModuleLoader__.load({
       }
 
       const itemKeyDown = (event, index) => {
+        // 输入法用回车确认候选词：这不是"加一行"，也不该被 preventDefault 吃掉。
+        if (isComposingEvent(event)) return
         const key = event?.key
         if (key === 'Enter') {
           // 回车 = 加一行空子项并把焦点送过去；**不**提交空行（空行在 payload 里被裁掉）。
