@@ -355,6 +355,39 @@ test('every human write endpoint reaches the service', async () => {
   })
 })
 
+test('linking a session through HTTP also merges the workspace the conversation runs in', async () => {
+  await withServer(async (base) => {
+    // 主工作区先绑好：挂会话只该往后**追加**，不能把主工作区换掉。
+    const task = (await (await fetch(`${base}/create`, json('POST', {
+      title: '跨项目的事', workspaceId: 'w_1', workspacePath: '/repo/a',
+    }))).json()).data
+
+    const linked = (await (await fetch(`${base}/link-session?id=${task.id}`, json('POST', {
+      sessionId: 's_2', workspaceId: 'w_2', workspacePath: '/repo/b',
+    }))).json()).data
+    assert.deepEqual(linked.workspaces, [
+      { id: 'w_1', path: '/repo/a' },
+      { id: 'w_2', path: '/repo/b' },
+    ], '挂会话时把该对话所属的工作区并进来')
+    assert.equal(linked.workspaceId, 'w_1', '主工作区不动')
+    assert.equal(linked.sessions.at(-1).sessionId, 's_2')
+
+    // 同一工作区再挂一个会话：列表不重复，但会话照样记上。
+    const again = (await (await fetch(`${base}/link-session?id=${task.id}`, json('POST', {
+      sessionId: 's_3', workspaceId: 'w_2', workspacePath: '/repo/b',
+    }))).json()).data
+    assert.deepEqual(again.workspaces.map((item) => item.id), ['w_1', 'w_2'])
+    assert.deepEqual(again.sessions.map((item) => item.sessionId), ['s_2', 's_3'])
+
+    // 不带工作区的老请求（算不出、或旧客户端）照旧只挂会话。
+    const bare = (await (await fetch(`${base}/link-session?id=${task.id}`, json('POST', {
+      sessionId: 's_4',
+    }))).json()).data
+    assert.deepEqual(bare.workspaces.map((item) => item.id), ['w_1', 'w_2'])
+    assert.equal(bare.sessions.at(-1).sessionId, 's_4')
+  })
+})
+
 test('with an empty proposal queue the list is empty and a missing id is a 404', async () => {
   await withServer(async (base) => {
     const proposals = await (await fetch(`${base}/proposals`)).json()
@@ -530,6 +563,42 @@ test('GET /workspaces answers 503 when the host has no workspace registry', asyn
     const response = await fetch(`${base}/workspaces`)
     assert.equal(response.status, 503)
     assert.equal((await response.json()).error.code, 'workspace-unavailable')
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('GET /workspaces looks up a lazily activated registry on every request', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-tasks-ws-late-'))
+  const store = createStore({ file: path.join(dir, 'tasks.json') })
+  const service = createService({ store, config: {} })
+  // DSH 0.3 的 workspaceRegistry 异步初始化：webServer 就绪、插件挂路由时它还没
+  // 激活，get() 返回 undefined。不能把这一次的结果永久记成“宿主没有注册表”。
+  let current
+  const route = createRoutes({ service, workspaceRegistry: () => current })
+  const server = createServer((req, res) => void route.handler(req, res))
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}${route.path}`
+  try {
+    const early = await fetch(`${base}/workspaces`)
+    assert.equal(early.status, 503)
+    assert.equal((await early.json()).error.code, 'workspace-unavailable')
+
+    current = {
+      list: () => [{ id: 'w_1', title: '项目甲', path: '/work/a' }],
+    }
+    const response = await fetch(`${base}/workspaces`)
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.ok, true)
+    assert.deepEqual(body.data, [{ workspaceId: 'w_1', title: '项目甲', path: '/work/a' }])
+
+    // 之后重新激活的注册表（例如 HMR 重载）也要被看到，而不是留住旧对象。
+    current = {
+      list: () => [{ id: 'w_2', title: '项目乙', path: '/work/b' }],
+    }
+    const replaced = await (await fetch(`${base}/workspaces`)).json()
+    assert.deepEqual(replaced.data, [{ workspaceId: 'w_2', title: '项目乙', path: '/work/b' }])
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }

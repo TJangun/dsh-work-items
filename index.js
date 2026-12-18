@@ -17,7 +17,7 @@ import { createService, resolveStoreFile } from './lib/service.js'
 import { createTools, selectTools } from './lib/tools.js'
 
 /** Must equal package.json's version (kept in sync by a manifest test). */
-export const VERSION = '0.3.5'
+export const VERSION = '0.3.6'
 
 /** Plugin id; also the Loader row id in cordis.patch.yml. */
 export const name = 'dsh-tasks'
@@ -126,8 +126,13 @@ export function apply(ctx, config = {}) {
       // panel's workspace picker stays empty). That degradation is by design,
       // but it must not be *silent*: without this line `/workspaces` is a
       // permanent 503 with nothing anywhere saying why.
-      const workspaceRegistry = webCtx.get?.('workspaceRegistry')
-      if (workspaceRegistry === undefined || workspaceRegistry === null) {
+      // DSH 0.3 的 workspaceRegistry 要等存储与会话索引异步初始化完才激活；
+      // webServer 注入回调跑得更早，此刻 get() 还拿不到。必须每次请求现查，
+      // 不能把这一次的 undefined 永久当成“宿主没有注册表”。
+      const getWorkspaceRegistry = () => webCtx.get?.('workspaceRegistry')
+      const pendingRegistry = webCtx.get?.('workspaceRegistry', false)
+      if ((pendingRegistry === undefined || pendingRegistry === null)
+        && (getWorkspaceRegistry() === undefined || getWorkspaceRegistry() === null)) {
         try {
           logger?.warn?.('dsh-tasks: 宿主没有 workspaceRegistry，工作区选择将为空（/workspaces 会答 503）')
         } catch {
@@ -136,7 +141,7 @@ export function apply(ctx, config = {}) {
       }
       const route = createRoutes({
         service,
-        workspaceRegistry,
+        workspaceRegistry: getWorkspaceRegistry,
         logger,
         notify: resolved.notify === true,
       })
@@ -155,8 +160,9 @@ export function apply(ctx, config = {}) {
       // Optional Host service, looked up at registration and never injected:
       // `inject` would not call back at all without it, and then the tools —
       // which can still file an unbound proposal — would silently disappear.
-      const workspaceRegistry = toolCtx.get?.('workspaceRegistry')
-      const definitions = selectTools(createTools(service, { workspaceRegistry }), resolved.toolGroups)
+      // 同 HTTP 面：注册工具时注册表可能还没激活，调用时再取当前服务。
+      const getWorkspaceRegistry = () => toolCtx.get?.('workspaceRegistry')
+      const definitions = selectTools(createTools(service, { workspaceRegistry: getWorkspaceRegistry }), resolved.toolGroups)
       const disposers = definitions.map((definition) => toolCtx.tools.register(definition))
       if (definitions.length > 0) {
         logger?.info?.(`dsh-tasks: 已注册 ${definitions.length} 个 Agent 工具（toolGroups=${resolved.toolGroups}）`)

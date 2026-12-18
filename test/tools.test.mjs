@@ -203,6 +203,26 @@ test('task_propose without a workspaceRegistry binds nothing and does not throw'
   assert.equal(second.ok, true)
 })
 
+test('tools see a workspaceRegistry that activates after the tool set was created', async () => {
+  const service = await makeService()
+  // DSH 0.3 里 workspaceRegistry 的初始化排在工具注册之后才完成。注册那一刻
+  // 查不到，不代表这次会话永远认不出工作区：每次调用都要重新读当前的服务。
+  let current
+  const defs = createTools(service, { workspaceRegistry: () => current })
+
+  const before = await call(defs, 'task_propose', { title: 'early', reason: 'r' }, execAt('/work/a'))
+  assert.equal(before.ok, true)
+  let proposals = await service.listProposals({ state: 'pending' })
+  assert.equal(proposals.find((p) => p.title === 'early').workspaceId, null)
+
+  current = { list: () => [{ id: 'w1', path: '/work/a', title: 'A' }] }
+  const after = await call(defs, 'task_propose', { title: 'late', reason: 'r' }, execAt('/work/a'))
+  assert.equal(after.ok, true)
+  proposals = await service.listProposals({ state: 'pending' })
+  assert.equal(proposals.find((p) => p.title === 'late').workspaceId, 'w1')
+  assert.equal(proposals.find((p) => p.title === 'late').workspacePath, '/work/a')
+})
+
 test('task_propose takes an explicit workspaceId over the cwd lookup', async () => {
   const service = await makeService()
   const registry = { list: () => [{ id: 'w1', path: '/work/a' }, { id: 'w9', path: '/work/other' }] }
@@ -528,6 +548,24 @@ test('task_link_session links the calling session as the agent', async () => {
   const after = await service.get(task.id)
   assert.deepEqual(after.sessions.map((s) => [s.sessionId, s.kind]), [['s5', 'link']])
   assert.equal(after.activity.at(-1).by, 'agent')
+})
+
+test('task_link_session also merges the workspace the calling session runs in', async () => {
+  const service = await makeService()
+  const task = await service.create({ title: 'x', workspaceId: 'w_1', workspacePath: '/work/a' })
+  const registry = {
+    list: () => [
+      { id: 'w_1', path: '/work/a', title: 'A' },
+      { id: 'w_2', path: '/work/b', title: 'B' },
+    ],
+  }
+  const defs = createTools(service, { workspaceRegistry: registry })
+  const value = await call(defs, 'task_link_session', { id: task.id }, execAt('/work/b/src', 's6'))
+  assert.equal(value.ok, true)
+  const after = await service.get(task.id)
+  assert.deepEqual(after.sessions.map((s) => s.sessionId), ['s6'])
+  assert.deepEqual(after.workspaces.map((item) => item.id), ['w_1', 'w_2'], '挂会话时把对话所属的工作区并进来')
+  assert.equal(after.workspaceId, 'w_1', '主工作区不动')
 })
 
 test('task_link_session with no session to link answers instead of writing a blank row', async () => {

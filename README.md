@@ -88,7 +88,7 @@
 | `task_update` | 改描述 / 工作区 / 标签 / 截止时间，追加子项、勾子项 | 传 `status` 会整条被拒 |
 | `task_note` | 追加一条进展 | 只追加，不改描述 |
 | `task_complete` | 提交完成声明 | 只进「待确认」，状态不变 |
-| `task_link_session` | 把当前会话挂到工作项 | 已挂过不会重复 |
+| `task_link_session` | 把当前会话挂到工作项，并并进该会话所属的工作区 | 已挂过不会重复；主工作区不变 |
 | `task_report` | 按天、按工作区的聚合，写周报用 | 只读；完成数只算人确认过的 |
 
 ### 数据与隐私
@@ -156,6 +156,7 @@ Why? One request may be split across several sessions working in parallel, and a
 - **One-click start**: **Start** on a row creates a session, opens it, and prefills the draft. The first start time is kept; starting again does not overwrite it.
 - **Due reminders**: a reminder bar at the top of the panel, with distinct colors for overdue and due today. Optional desktop notifications; permission is requested only when you press **Turn on notifications**.
 - **Summary**: pick an inclusive date range and see created / started / done / cancelled / still open, plus two plain-text tables by day and by workspace. One click puts a compact brief into a new session so an agent can write the narrative summary (preferring a workspace named `summary`).
+- **Multi-workspace**: one work item can involve several projects at once. The workspace cell on a row is a checkbox panel: ticking one does not close it, so you can tick several; the first is the **primary** workspace, where **Start** opens the session. Linking a session also merges the workspace that session runs in (already-listed ones are not duplicated, and the primary stays put).
 - **Multi-session collaboration**: one work item can link several sessions; each session reports only its own part.
 - **Agent tools**: eight `task_*` tools, listed below.
 - **Local data**: one JSON document, written atomically under a cross-process lock. Survives restarts.
@@ -212,7 +213,7 @@ Edit the `dsh-tasks` row in your profile's `cordis.patch.yml`:
 | `task_update` | Edit description / workspace / tags / due date, append and tick items | Passing `status` rejects the whole call |
 | `task_note` | Append a progress note | Append-only; never rewrites the description |
 | `task_complete` | Submit a completion claim | Lands under **Awaiting confirmation**; status does not change |
-| `task_link_session` | Link the current session to an item | Idempotent |
+| `task_link_session` | Link the current session to an item, merging the workspace that session runs in | Idempotent; the primary workspace stays put |
 | `task_report` | Per-day and per-workspace aggregates for weekly reports | Read-only; counts only human-confirmed completions |
 
 ### Data and privacy

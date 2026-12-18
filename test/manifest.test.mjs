@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -130,6 +132,51 @@ test('a webServer without a workspaceRegistry warns once instead of failing sile
   const present = run({ workspaceRegistry: { list: () => [] } })
   assert.equal(present.registered.length, 1)
   assert.deepEqual(present.warnings, [])
+})
+
+test('the HTTP surface picks up a workspaceRegistry that activates after the route is registered', async () => {
+  const mod = await import(path.join(root, 'index.js'))
+  const warnings = []
+  const registered = []
+  let active
+  const pending = { list: () => { throw new Error('not active yet') } }
+  const logger = { info() {}, warn: (m) => warnings.push(String(m)) }
+  const webCtx = {
+    logger,
+    webServer: { register: (route) => { registered.push(route); return () => {} } },
+    get: (name, strict = true) => {
+      if (name !== 'workspaceRegistry') return undefined
+      if (strict) return active
+      return active ?? pending
+    },
+    effect: (fn) => fn(),
+  }
+  const ctx = {
+    logger,
+    effect: (fn) => { fn(); return () => {} },
+    inject: (names, fn) => { if (names.includes('webServer')) fn(webCtx) },
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-tasks-manifest-late-'))
+  mod.apply(ctx, { storePath: path.join(dir, 'tasks.json') })
+  assert.equal(registered.length, 1)
+  // 服务已登记但仍在异步初始化：这一帧不该被当成“宿主没有注册表”写进告警。
+  assert.deepEqual(warnings, [])
+  const route = registered[0]
+  const server = createServer((req, res) => void route.handler(req, res))
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}${route.path}`
+  try {
+    const early = await fetch(`${base}/workspaces`)
+    assert.equal(early.status, 503, '还没激活时如实回答不可用，而不是拿 pending 对象去调用')
+    active = { list: () => [{ id: 'w_late', title: '后激活的项目', path: '/work/late' }] }
+    const response = await fetch(`${base}/workspaces`)
+    assert.equal(response.status, 200)
+    assert.deepEqual((await response.json()).data, [
+      { workspaceId: 'w_late', title: '后激活的项目', path: '/work/late' },
+    ])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
 })
 
 // ------------------------------------- v2: Agent 工具按 toolGroups 注册
